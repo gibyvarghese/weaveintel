@@ -284,6 +284,8 @@ export {
   type TranscriptSegment,
   type TranscriptionResult,
   type AudioModel,
+  type ReasoningPart,
+  type ReasoningRequest,
 } from './models.js';
 
 // Model capability profiles (what a model or connection can read and do, as data)
@@ -304,6 +306,11 @@ export {
   unsupportedPart,
   assertProfileSupports,
   asMultimodalEmbeddingModel,
+  WEAKEST_AGENT,
+  agenticOf,
+  replayableReasoning,
+  splitThinkTags,
+  type AgenticProfile,
   type ModelFeature,
   type ModelCapabilityProfile,
   type ProbeEvidence,
