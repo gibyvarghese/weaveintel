@@ -1036,3 +1036,6 @@ export {
   StructuredAnswerError,
   isStructuredAnswerError,
 } from './model-structured.js';
+
+// Strict structured output (OpenAI and the servers that copy it): a schema strict mode accepts, the answer read back
+export { toStrictSchema, dropAddedNulls, readStrictAnswer } from './strict-schema.js';

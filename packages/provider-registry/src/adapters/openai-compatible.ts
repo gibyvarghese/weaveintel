@@ -16,7 +16,7 @@
  * tokens. `reasoning_effort` is sent only where the provider's quirks allow it.
  */
 
-import { WeaveIntelError, createThinkTagFilter, splitThinkTags, unsupportedPart, type ContentPart, type ReasoningPart, type Message, type ModelRequest, type ModelResponse, type StreamChunk, type ToolCall } from '@weaveintel/core';
+import { WeaveIntelError, createThinkTagFilter, readStrictAnswer, toStrictSchema, splitThinkTags, unsupportedPart, type ContentPart, type ReasoningPart, type Message, type ModelRequest, type ModelResponse, type StreamChunk, type ToolCall } from '@weaveintel/core';
 import { profileOfModel } from '../profile.js';
 import { malformed, parseJsonBody, sseData, trimTrailingSlashes } from '../wire.js';
 import type {
@@ -231,7 +231,9 @@ export function openAICompatibleAdapter(options: OpenAICompatibleAdapterOptions 
       }
       body['tools'] = request.tools.map((t) => ({
         type: 'function',
-        function: { name: t.name, description: t.description, parameters: t.parameters, ...(t.strict !== undefined ? { strict: t.strict } : {}) },
+        // A strict tool's parameters are sent in the shape strict mode accepts (every field required, the optional ones
+        // nullable); its arguments are read back as the caller's schema meant them (see `generate`).
+        function: { name: t.name, description: t.description, parameters: t.strict === true ? toStrictSchema(t.parameters) : t.parameters, ...(t.strict !== undefined ? { strict: t.strict } : {}) },
       }));
       if (request.toolChoice !== undefined && q.toolChoice !== false) {
         body['tool_choice'] = typeof request.toolChoice === 'string' ? request.toolChoice : { type: 'function', function: { name: request.toolChoice.name } };
@@ -243,7 +245,7 @@ export function openAICompatibleAdapter(options: OpenAICompatibleAdapterOptions 
       }
       body['response_format'] =
         request.responseFormat.type === 'json_schema'
-          ? { type: 'json_schema', json_schema: { name: request.responseFormat.name ?? 'response', schema: request.responseFormat.schema ?? {}, ...(request.responseFormat.strict !== undefined ? { strict: request.responseFormat.strict } : {}) } }
+          ? { type: 'json_schema', json_schema: { name: request.responseFormat.name ?? 'response', schema: request.responseFormat.strict === true ? toStrictSchema(request.responseFormat.schema ?? {}) : request.responseFormat.schema ?? {}, ...(request.responseFormat.strict !== undefined ? { strict: request.responseFormat.strict } : {}) } }
           : { type: 'json_object' };
     }
     if (request.temperature !== undefined) body['temperature'] = request.temperature;
@@ -320,10 +322,17 @@ export function openAICompatibleAdapter(options: OpenAICompatibleAdapterOptions 
       const toolCalls: ToolCall[] = ((message['tool_calls'] as Json[] | undefined) ?? []).map((tc, i) => {
         const fn = (tc['function'] as Json | undefined) ?? {};
         const args = fn['arguments'];
-        return { id: typeof tc['id'] === 'string' ? tc['id'] : `call_${i}`, name: String(fn['name'] ?? ''), arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}) };
+        const name = String(fn['name'] ?? '');
+        const text = typeof args === 'string' ? args : JSON.stringify(args ?? {});
+        // A strict tool's arguments come back with null for each optional field it left out: read back as meant.
+        const tool = request.tools?.find((t) => t.name === name);
+        return { id: typeof tc['id'] === 'string' ? tc['id'] : `call_${i}`, name, arguments: tool?.strict === true ? readStrictAnswer(text, tool.parameters) : text };
       });
       const raw = message['content'];
-      const { text: content, thinking: reasoning } = separateThinking(typeof raw === 'string' ? raw : '', message['reasoning_content'] ?? message['reasoning']);
+      const { text: said, thinking: reasoning } = separateThinking(typeof raw === 'string' ? raw : '', message['reasoning_content'] ?? message['reasoning']);
+      // A strict answer is read back as the caller's schema meant it (optional fields absent, not null).
+      const format = request.responseFormat;
+      const content = format?.type === 'json_schema' && format.strict === true ? readStrictAnswer(said, format.schema ?? {}) : said;
       return {
         id: typeof body['id'] === 'string' ? body['id'] : '',
         content,
