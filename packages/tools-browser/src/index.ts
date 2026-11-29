@@ -4,15 +4,15 @@
  */
 export type { FetchOptions, FetchResult, ExtractedContent, SitemapEntry, ReadabilityResult, ScraperConfig, ScrapedData } from './types.js';
 export type { PageSnapshot, SnapshotElement } from './snapshot.js';
-export type { BrowserPoolOptions, SessionInfo } from './automation.js';
+export type { BrowserPoolOptions, SessionInfo, OpenOptions } from './automation.js';
 export { isBrowserAutomationAvailable } from './automation.js';
 export { fetchPage } from './fetcher.js';
 export { extractContent } from './extractor.js';
 export { readability } from './readability.js';
 export { scrape } from './scraper.js';
 export { parseSitemap } from './sitemap.js';
-export { createBrowserTools } from './mcp.js';
-export { createAutomationTools } from './mcp-automation.js';
+export { createBrowserTools, type BrowserToolOptions } from './mcp.js';
+export { createAutomationTools, type AutomationToolOptions, type AutomationSessionPool } from './mcp-automation.js';
 export { createBrowserAuthTools, setBrowserAuthProvider, getPendingHandoff, resolvePendingHandoff, listPendingHandoffs } from './mcp-auth.js';
 export type { BrowserAuthProvider } from './mcp-auth.js';
 export type { BrowserAuthConfig, FormFillAuth, CookieAuth, HeaderAuth, OAuthFlowAuth, SSOPassThroughAuth, WebsiteCredential, HandoffState, HandoffRequest, LoginFormDetection } from './auth-types.js';

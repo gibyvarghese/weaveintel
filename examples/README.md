@@ -42,6 +42,8 @@ understand what a single package does and how to configure it.
 | `sqlite-e2e.ts` | `@weaveintel/skills` + `@weaveintel/memory` | SQLite-backed skills + memory (custom adapter pattern) |
 | `connect-forms.ts` | `@weaveintel/connect` (`./forms`) | One form model for every application (ServiceNow, Jira, SharePoint mappings as data), rules, MCP elicitation, lookup resolution, time-zone conversion, confirm-then-submit |
 | `tools-browser-steps.ts` | `@weaveintel/tools-browser` (`./steps`) | UI steps as data: fields by label, typeahead pick, choices, submit, expected record number; host allowlist, step limit, no credential typing |
+| `tools-browser-safety.ts` | `@weaveintel/tools-browser` + `@weaveintel/tools` (`./ui-safety`) | Browser tools under the shared safety hooks: allowed hosts with redirect hops checked, effects per tool, a confirm card, held clicks, credential references, untrusted pages |
+| `tools-computer.ts` | `@weaveintel/tools-computer` | Computer use in a plain `weaveAgent`: availability probe, allowed hosts, effects per action, confirm card, credential references, untrusted screenshots |
 | `encryption.ts` | `@weaveintel/encryption` | LocalKmsProvider, key hierarchy, AEAD envelope, field-level encryption, blind index |
 | `connect-operations.ts` | `@weaveintel/connect` | A connector as rows: query clauses (ServiceNow/JQL/OData), ADF encoding, allow-listed body merge, multipart + file answers, 1-based paging, rate-limit headers, replayed |
 | `connect-signin.ts` | `@weaveintel/connect` | Sign-in: discovery (RFC 9728/8414), dynamic registration, PKCE, code exchange with `resource`; `jwt_bearer` and `mtls` credential kinds |

@@ -8,6 +8,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { newUUIDv7 } from '@weaveintel/core';
 import { existsSync } from 'node:fs';
 import { captureSnapshot, type PageSnapshot } from './snapshot.js';
+import { isHostAllowed } from '@weaveintel/tools/ui-safety';
 import type { BrowserAuthConfig, HandoffState, CookieAuth, HeaderAuth } from './auth-types.js';
 
 /* ------------------------------------------------------------------ */
@@ -21,6 +22,11 @@ export interface BrowserPoolOptions {
   headless?: boolean;
   executablePath?: string;
   viewport?: { width: number; height: number };
+}
+
+export interface OpenOptions {
+  /** Hosts the session's main frame may navigate to (see `isHostAllowed` in `@weaveintel/tools/ui-safety`). */
+  allowedHosts?: readonly string[];
 }
 
 export interface SessionInfo {
@@ -161,9 +167,13 @@ export class BrowserPool {
     return _pool;
   }
 
-  /** Launch a new browser, navigate to URL, return session + initial snapshot */
-  async open(url: string): Promise<{ session: BrowserSession; snapshot: PageSnapshot }> {
-    return this._open(url);
+  /**
+   * Launch a new browser, navigate to URL, return session + initial snapshot. With `allowedHosts`, the session's
+   * main frame may not navigate off the list: such navigations, and redirects off the list, are aborted before
+   * they are sent. The tools also check the page's address after every step.
+   */
+  async open(url: string, options: OpenOptions = {}): Promise<{ session: BrowserSession; snapshot: PageSnapshot }> {
+    return this._open(url, undefined, options);
   }
 
   /** Launch a browser with authentication pre-configured (cookies or headers injected before navigation) */
@@ -171,7 +181,7 @@ export class BrowserPool {
     return this._open(url, auth);
   }
 
-  private async _open(url: string, auth?: BrowserAuthConfig): Promise<{ session: BrowserSession; snapshot: PageSnapshot }> {
+  private async _open(url: string, auth?: BrowserAuthConfig, options: OpenOptions = {}): Promise<{ session: BrowserSession; snapshot: PageSnapshot }> {
     if (!isBrowserAutomationAvailable()) {
       throw new Error('Browser automation is unavailable. Install a Playwright-compatible browser or set PLAYWRIGHT_BROWSER_PATH.');
     }
@@ -208,6 +218,27 @@ export class BrowserPool {
         sameSite: c.sameSite ?? 'Lax',
         expires: c.expires ?? -1,
       })));
+    }
+
+    const allowedHosts = options.allowedHosts;
+    if (allowedHosts) {
+      await context.route('**/*', async (route) => {
+        const request = route.request();
+        let mainFrameNavigation = false;
+        try {
+          mainFrameNavigation = request.isNavigationRequest() && request.frame().parentFrame() === null;
+        } catch { /* a service-worker request has no frame */ }
+        if (!mainFrameNavigation) return route.continue();
+        if (!isHostAllowed(request.url(), allowedHosts)) return route.abort('blockedbyclient');
+        // Fetch the navigation here without following redirects, so a hop off the list is refused before the
+        // browser asks for it. An allowed redirect is handed back; the browser's next request is routed again.
+        const response = await route.fetch({ maxRedirects: 0 });
+        const location = response.headers()['location'];
+        if (response.status() >= 300 && response.status() < 400 && location && !isHostAllowed(new URL(location, request.url()).toString(), allowedHosts)) {
+          return route.abort('blockedbyclient');
+        }
+        return route.fulfill({ response });
+      });
     }
 
     const page = await context.newPage();
