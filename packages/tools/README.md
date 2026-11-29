@@ -47,6 +47,7 @@ those two, nothing else.
 |---|---|
 | `@weaveintel/tools` | Core registry: risk classification, policy, network guard, health tracking. |
 | `@weaveintel/tools/schema` | Tool JSON-schema types + the OpenAI/Anthropic/Google adapter translators. |
+| `@weaveintel/tools/actions` | Governed actions as tools: one catalogue entry becomes a model tool and an MCP door tool (see below). |
 | `@weaveintel/tools/http` | A guarded HTTP client for building tools. |
 | `@weaveintel/tools/time` | Timers / stopwatch tools. |
 | `@weaveintel/tools/search` | Web-search tools. |
@@ -58,6 +59,40 @@ those two, nothing else.
 
 Each subpath keeps its own tests. Domain-specific verticals (e.g. a Kaggle-competition toolkit, a StatsNZ
 MCP server) live in `examples/verticals/`, not here.
+
+## Governed actions as tools (`@weaveintel/tools/actions`)
+
+A platform that runs every action through one governed path (permission, approval, audit) can offer those actions
+as tools without writing a tool per surface. Hand the action catalogue's entries (a descriptor with its JSON Schema,
+joined with its governance labels) to:
+
+- `actionTools(entries, { dispatch, rows })`: model tools for an in-app assistant (or `surface: 'ui'` for buttons).
+- `buildActionManifest(entries, { dispatch, scopes, neverExpose })`: the MCP door, ready for `weaveMcpEndpoint`.
+
+```ts
+import { actionTools, buildActionManifest } from '@weaveintel/tools/actions';
+
+const dispatch = (call) => spine.run(call.action, call.actionVersion, call.params, actorFrom(call.ctx));
+const { tools, skipped } = actionTools(catalogue, { dispatch, rows });
+const manifest = buildActionManifest(catalogue, {
+  dispatch,
+  scopes: { read: ['records.read'], write: ['records.write'], destructive: ['records.write', 'records.delete'], external: ['notices.send'] },
+  neverExpose: ['app.credential'],
+});
+```
+
+- **Names every provider accepts.** `sw.records.update` becomes `sw_records_update`: a letter first, then letters,
+  digits, `_` or `-`, at most 64. A dotted tool name makes Anthropic answer HTTP 400.
+- **Never wider than the caller.** The action and version are fixed per tool; each call reaches `dispatch` with the
+  caller's own context, and a context with no caller is refused before anything is dispatched. Refusals come back as
+  tool errors; nothing throws.
+- **Configuration as data.** A row of kind `action` can rename a tool, rewrite its description, pin a version range,
+  switch it off, keep it off the MCP door (`exposed: false`) or add scopes. Row scopes are added to the tier's scopes,
+  never used instead of them.
+- **Graceful.** An entry that cannot be a tool (it streams, has no model-facing description, its name clashes) is left
+  out and listed in `skipped` with the reason.
+
+Runnable: [`examples/packages/tools-actions.ts`](../../examples/packages/tools-actions.ts).
 
 ## License
 
