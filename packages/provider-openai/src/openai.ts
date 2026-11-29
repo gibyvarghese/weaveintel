@@ -7,6 +7,7 @@
  * dependency tree minimal and auditable.
  */
 
+import { readStrictAnswer, toStrictSchema } from './openai-strict.js';
 import type {
   Model,
   ModelInfo,
@@ -410,7 +411,7 @@ export function weaveOpenAIModel(
             type: 'json_schema',
             json_schema: {
               name: request.responseFormat.name ?? 'response',
-              schema: request.responseFormat.schema,
+              schema: request.responseFormat.strict === true ? toStrictSchema(request.responseFormat.schema) : request.responseFormat.schema,
               strict: request.responseFormat.strict,
             },
           };
@@ -459,7 +460,8 @@ export function weaveOpenAIModel(
 
         return {
           id: String(raw['id']),
-          content: String(message?.['content'] ?? ''),
+          // A strict answer is read back as the caller's schema meant it (optional fields absent, not null).
+          content: strictOf(request) === undefined ? String(message?.['content'] ?? '') : readStrictAnswer(String(message?.['content'] ?? ''), strictOf(request)),
           toolCalls,
           finishReason: mapFinishReason(String(choice?.['finish_reason'] ?? 'stop')),
           usage: {
@@ -637,4 +639,9 @@ export function weaveOpenAIEmbedding(
   options?: OpenAIProviderOptions,
 ): EmbeddingModel {
   return weaveOpenAIEmbeddingModel(modelId, { ...providerOpts, ...options });
+}
+
+/** The caller's schema when it asked for a strict JSON answer. */
+function strictOf(request: ModelRequest): unknown {
+  return request.responseFormat?.type === 'json_schema' && request.responseFormat.strict === true ? request.responseFormat.schema : undefined;
 }

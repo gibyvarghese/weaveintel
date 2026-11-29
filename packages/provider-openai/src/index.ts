@@ -58,3 +58,4 @@ export {
   weaveOpenAIFineTuningProvider,
   weaveOpenAIFineTuning,
 } from './openai-finetuning.js';
+export { toStrictSchema, dropAddedNulls, readStrictAnswer } from './openai-strict.js';

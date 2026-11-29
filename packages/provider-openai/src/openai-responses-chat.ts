@@ -11,6 +11,7 @@
  *
  * Typed reasoning maps to `reasoning: { effort, summary }`, `parallelToolCalls` to `parallel_tool_calls`.
  */
+import { readStrictAnswer, toStrictSchema } from './openai-strict.js';
 import type {
   ContentPart,
   ExecutionContext,
@@ -137,7 +138,7 @@ function buildBody(modelId: string, request: ModelRequest, caps: ReadonlySet<str
   if (request.topP != null) body['top_p'] = request.topP;
   if (request.responseFormat) {
     body['text'] = request.responseFormat.type === 'json_schema'
-      ? { format: { type: 'json_schema', name: request.responseFormat.name ?? 'response', schema: request.responseFormat.schema, strict: request.responseFormat.strict } }
+      ? { format: { type: 'json_schema', name: request.responseFormat.name ?? 'response', schema: request.responseFormat.strict === true ? toStrictSchema(request.responseFormat.schema) : request.responseFormat.schema, strict: request.responseFormat.strict } }
       : { format: { type: request.responseFormat.type } };
   }
   const legacy = (request.metadata as Record<string, unknown> | undefined)?.['reasoningEffort'];
@@ -228,7 +229,11 @@ export function weaveOpenAIResponsesChatModel(modelId: string, providerOptions?:
       const body = buildBody(modelId, request, capSet);
       try {
         const raw = (await openaiRequest(baseUrl, '/responses', body, headers, deadlineSignal(ctx))) as Record<string, unknown>;
-        return parseResponsesOutput(raw, modelId);
+        const res = parseResponsesOutput(raw, modelId);
+        // A strict answer is read back as the caller's schema meant it (optional fields absent, not null).
+        return request.responseFormat?.type === 'json_schema' && request.responseFormat.strict === true
+          ? { ...res, content: readStrictAnswer(res.content, request.responseFormat.schema) }
+          : res;
       } catch (err) {
         throw normalizeError(err, PROVIDER);
       }
