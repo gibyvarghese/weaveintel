@@ -192,3 +192,19 @@ export {
   type ModelAdaptEvent,
   type PromptedReply,
 } from './model-adapter.js';
+// Subagents: inside one turn, the lead hands bounded briefs to a few read-only agents at once, then joins them.
+export {
+  weaveSubagentTool,
+  PROPOSE_WRITE_TOOL,
+  type SubagentTool,
+  type SubagentToolOptions,
+  type SubagentBrief,
+  type SubagentStatus,
+  type SubagentProposal,
+  type SubagentUsage,
+  type SubagentResult,
+  type SubagentCallResult,
+  type SubagentRefusal,
+  type SubagentModelChoice,
+  type SubagentEvent,
+} from './subagents.js';
