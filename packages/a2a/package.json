@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/a2a",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A2A protocol — agent-to-agent communication client and server",
   "repository": {
     "type": "git",
@@ -24,8 +24,8 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@weaveintel/core": "^0.3.1",
-    "@weaveintel/guardrails": "^0.2.2"
+    "@weaveintel/core": "^0.4.0",
+    "@weaveintel/guardrails": "^0.2.3"
   },
   "devDependencies": {
     "@types/pg": "^8.11.0",

@@ -1,5 +1,25 @@
 # @weaveintel/provider-registry
 
+## 0.2.0
+
+### Minor Changes
+
+- adc6816: Reasoning through Bedrock Converse and the OpenAI-compatible family, and the agent part on model rows.
+  - `ModelDescription.reasoning` (`effort` / `budget` / `adaptive`) and `ModelDescription.agentic`; `profileOfModel` carries `agentic` over.
+  - Bedrock: `request.reasoning` → `additionalModelRequestFields.thinking`; `reasoningContent` (`reasoningText` with signature, `redactedContent`) returned as parts and replayed at the front of the assistant turn; streams emit a whole part on `contentBlockStop`. `BEDROCK_MODEL_PRESETS` / `describeBedrockModel` fill Claude rows from data (a host row wins).
+  - OpenAI-compatible: `reasoning_content` / `reasoning` and inline `<think>` (also in streams) become readable `text` parts tagged with the adapter kind, never sent back. New quirks: `reasoningEffort` (on for Groq, vLLM and Azure OpenAI presets), `parallelToolCalls`, `thinkOpensImplicitly`.
+
+### Patch Changes
+
+- d20ceb5: Strict structured answers and strict tools on OpenAI-compatible servers send a schema strict mode accepts. `toStrictSchema`, `dropAddedNulls` and `readStrictAnswer` move to `@weaveintel/core` (still exported by `@weaveintel/provider-openai`); the registry's OpenAI-compatible adapter sends strict schemas through them and reads answers and tool arguments back as the caller's schema meant them.
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [d20ceb5]
+  - @weaveintel/core@0.4.0
+  - @weaveintel/resilience@0.1.4
+
 ## 0.1.3
 
 ### Patch Changes

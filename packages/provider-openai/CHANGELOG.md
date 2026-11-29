@@ -1,5 +1,29 @@
 # @weaveintel/provider-openai
 
+## 0.2.0
+
+### Minor Changes
+
+- 51cf875: A strict JSON-schema answer now sends a schema OpenAI's strict mode accepts: every property is listed as required, the optional ones become nullable, and every object is closed. The answer is read back as the caller's schema meant it — a null the model had to give for an optional field is removed. New exports: `toStrictSchema`, `dropAddedNulls`, `readStrictAnswer`.
+- adc6816: Typed reasoning on Chat Completions and a chat model over the Responses API that keeps reasoning between tool steps.
+  - Chat Completions: `request.reasoning` → `reasoning_effort` (off → `minimal` / `none` per row), `parallelToolCalls` → `parallel_tool_calls`; `metadata.reasoningEffort` still wins.
+  - `weaveOpenAIResponsesChatModel`: the `Model` contract over `/responses`, stateless with `include: ['reasoning.encrypted_content']`; reasoning items come back as `encrypted` parts (`ref` = item id, summary as text) and are replayed as `reasoning` input items before the function calls. `buildResponsesInput` is exported.
+  - Model rows moved to data with `reasoning` style and `agentic`; `openaiCapabilityProfile(modelId, 'chat' | 'responses')`.
+
+### Patch Changes
+
+- d20ceb5: Strict structured answers and strict tools on OpenAI-compatible servers send a schema strict mode accepts. `toStrictSchema`, `dropAddedNulls` and `readStrictAnswer` move to `@weaveintel/core` (still exported by `@weaveintel/provider-openai`); the registry's OpenAI-compatible adapter sends strict schemas through them and reads answers and tool arguments back as the caller's schema meant them.
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [d20ceb5]
+- Updated dependencies [9345001]
+- Updated dependencies [5cbd10d]
+  - @weaveintel/core@0.4.0
+  - @weaveintel/tools@0.3.0
+  - @weaveintel/resilience@0.1.4
+
 ## 0.1.3
 
 ### Patch Changes

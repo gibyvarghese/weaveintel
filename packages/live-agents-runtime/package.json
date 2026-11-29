@@ -1,7 +1,7 @@
 {
   "name": "@weaveintel/live-agents-runtime",
-  "version": "0.2.4",
-  "description": "Generic, DB-driven runtime atop @weaveintel/live-agents \u2014 handler registry + built-in plugins (agentic.react, deterministic.forward).",
+  "version": "0.2.5",
+  "description": "Generic, DB-driven runtime atop @weaveintel/live-agents — handler registry + built-in plugins (agentic.react, deterministic.forward).",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -24,12 +24,12 @@
     "clean": "rm -rf dist *.tsbuildinfo"
   },
   "dependencies": {
-    "@weaveintel/a2a": "^0.4.0",
-    "@weaveintel/agents": "^0.3.2",
-    "@weaveintel/core": "^0.3.1",
-    "@weaveintel/live-agents": "^0.1.5",
-    "@weaveintel/tools": "^0.2.3",
-    "@weaveintel/tools-computer": "^0.1.0"
+    "@weaveintel/a2a": "^0.5.0",
+    "@weaveintel/agents": "^0.4.0",
+    "@weaveintel/core": "^0.4.0",
+    "@weaveintel/live-agents": "^0.1.6",
+    "@weaveintel/tools": "^0.3.0",
+    "@weaveintel/tools-computer": "^0.1.1"
   },
   "license": "MIT",
   "repository": {
@@ -41,6 +41,6 @@
     "access": "public"
   },
   "devDependencies": {
-    "@weaveintel/provider-anthropic": "^0.1.3"
+    "@weaveintel/provider-anthropic": "^0.2.0"
   }
 }

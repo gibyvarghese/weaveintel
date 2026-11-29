@@ -1,5 +1,28 @@
 # @weaveintel/extraction
 
+## 0.4.0
+
+### Minor Changes
+
+- 6820dc8: `resolveValueTool({ profile })`: for a model with prompted tools or no JSON schema, loose arguments are read (`readResolveArgs`: arguments as a JSON string, a kind in another case or spelling, `normalized`, `text` for words); an unreadable kind is still refused, with a hint to call again or ask the person. `looseArgumentsFrom(profile)` says when.
+- d8073f2: Resolving values: `resolveDateTime` (a phrase and a model's wall-clock reading into an exact instant in an IANA zone,
+  with DST gaps and overlaps, non-whole-hour zones and locale-aware labels; candidates when the words are open or
+  disagree), `resolveRecord` (host ports read as the person: exact id lookup, meaning and word search fused by
+  reciprocal rank, clear-winner gap, "my ..." preference; never a value no port returned), `resolveChoice`
+  (value/label/synonym/fuzzy), the model-facing `resolveValueTool`, Intl zone helpers, and the `Resolution` type.
+
+### Patch Changes
+
+- Updated dependencies [7006643]
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [d20ceb5]
+  - @weaveintel/connect@0.5.0
+  - @weaveintel/core@0.4.0
+  - @weaveintel/guardrails@0.2.3
+
 ## 0.3.1
 
 ### Patch Changes
