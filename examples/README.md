@@ -51,6 +51,7 @@ understand what a single package does and how to configure it.
 | `encryption.ts` | `@weaveintel/encryption` | LocalKmsProvider, key hierarchy, AEAD envelope, field-level encryption, blind index |
 | `connect-operations.ts` | `@weaveintel/connect` | A connector as rows: query clauses (ServiceNow/JQL/OData), ADF encoding, allow-listed body merge, multipart + file answers, 1-based paging, rate-limit headers, replayed |
 | `connect-signin.ts` | `@weaveintel/connect` | Sign-in: discovery (RFC 9728/8414), dynamic registration, PKCE, code exchange with `resource`; `jwt_bearer` and `mtls` credential kinds |
+| `connect-identity.ts` | `@weaveintel/connect` (`./identity`) | Whose identity a call runs under: ordered ways (person's sign-in, impersonation of a verified mapping, the shared account narrowed by an access definition, the browser), no quiet fallback, `person` field source overriding model input, `ranAs` on the call |
 | `connect-remote.ts` | `@weaveintel/connect` | Remote MCP tools and A2A agent skills (0.3 + 1.0) as pinned, replayable connector calls; drift refusal |
 | `a2a-client-door.ts` | `@weaveintel/a2a` | `weaveA2AClient({ fetch, getHeaders })`: every call through your own door with a rotating credential |
 | `agents-skill-session.ts` | `@weaveintel/agents` | `weaveSkillSession`: a skill run across requests — plan, `ask_person` (typed answer), a write held for confirmation (exact call + digest), run once on the tap; owner check; adaptive thinking passed through |

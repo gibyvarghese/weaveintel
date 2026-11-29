@@ -121,8 +121,37 @@ export interface OperationSpec {
   readonly outcomes?: readonly OutcomeRule[] | undefined
 }
 
-/** Where a request value comes from: a tool input, a connection setting, or a fixed value. */
-export type MappingFrom = 'input' | 'setting' | 'fixed'
+/**
+ * Where a request value comes from: a tool input, a connection setting, a fixed value, or the PERSON the call acts for
+ * (`person`: `source` is a {@link PersonScope} field such as `mappedId`, `email`, `mappedGroups` or `attributes.x`).
+ *
+ * `person` rows are filled by code from the caller's session, never from model input: they are written AFTER every
+ * other row, so an input naming the same target (a `requested_for` in a merged body, a query parameter) is replaced,
+ * and an empty person value refuses the request instead of sending it without one.
+ */
+export type MappingFrom = 'input' | 'setting' | 'fixed' | 'person'
+
+/**
+ * The person a call acts for, as the HOST knows them (its session, roles, groups and verified identity mapping).
+ * Never built from a model's input. `mapped*` are the person's identity in the other application.
+ */
+export interface PersonScope {
+  readonly tenantId: string
+  readonly personId: string
+  readonly email?: string | undefined
+  /** The verified remote user id (identity mapping). */
+  readonly mappedId?: string | undefined
+  /** The verified remote login name (identity mapping), when the other application names users that way. */
+  readonly mappedLogin?: string | undefined
+  /** The person's groups in the other application, mapped from the host's groups. */
+  readonly mappedGroups?: readonly string[] | undefined
+  /** The person's roles in the host. */
+  readonly roles?: readonly string[] | undefined
+  /** The person's groups in the host. */
+  readonly groups?: readonly string[] | undefined
+  /** Further record-access values the host grants (for example cost centres or locations). */
+  readonly attributes?: Readonly<Record<string, string | readonly string[]>> | undefined
+}
 
 /**
  * One `out` row: a value into a request part. Targets:

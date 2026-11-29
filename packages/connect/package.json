@@ -39,6 +39,11 @@
       "types": "./dist/sources/index.d.ts",
       "default": "./dist/sources/index.js"
     },
+    "./identity": {
+      "import": "./dist/identity/index.js",
+      "types": "./dist/identity/index.d.ts",
+      "default": "./dist/identity/index.js"
+    },
     "./remote": {
       "import": "./dist/remote/index.js",
       "types": "./dist/remote/index.d.ts",

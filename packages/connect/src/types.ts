@@ -90,6 +90,29 @@ export function outcomeForStatus(status: number): Outcome {
   return 'invalid'
 }
 
+/**
+ * The ways a call to another application can run (whose identity it carries), in the words of the call record:
+ *  - `person_sign_in`: the person's own sign-in (token exchange, or their connected account);
+ *  - `impersonation`: a trusted account acting as the person's verified user in the other application;
+ *  - `shared_filtered`: the connection's own account, narrowed in code to what this person may see and do;
+ *  - `browser_as_person`: a sandboxed browser in which the person is signed in.
+ */
+export const CALL_WAYS = ['person_sign_in', 'impersonation', 'shared_filtered', 'browser_as_person'] as const
+/** One way. */
+export type CallWay = (typeof CALL_WAYS)[number]
+
+/** Whose identity a call ran under, recorded on every call (never a token). */
+export interface RanAs {
+  readonly way: CallWay
+  readonly tenantId: string
+  /** The person the call acted for (from the caller's session). */
+  readonly personId: string
+  /** The person's user in the other application, when the call named one (impersonation, mapped scope). */
+  readonly remoteUser?: string | undefined
+  /** The account the call went out under, when it was not the person's own (impersonation, shared): a label, never a secret. */
+  readonly viaAccount?: string | undefined
+}
+
 /** A refusal made before anything left, with a plain sentence. */
 export interface ConnectRefusal {
   readonly ok: false
