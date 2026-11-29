@@ -4,6 +4,9 @@ import { Capabilities, weaveTool, weaveToolRegistry } from '@weaveintel/core';
 import {
   createInMemorySkillRunStore,
   thinkingModelOptions,
+  thinkingReasoning,
+  skillModelOptions,
+  skillDirectToolLimit,
   weaveSkillSession,
   type SkillSessionSpec,
   type SkillTurnOutcome,
@@ -200,7 +203,8 @@ describe('weaveSkillSession', () => {
       { thinking: { mode: 'adaptive', effort: 'high' }, planning: true },
     );
     const out = await session.turn(ctx, { kind: 'message', owner: 'ann', text: 'hi' });
-    expect(model.requests[0]!.metadata).toEqual({ thinking: { type: 'adaptive' }, reasoningEffort: 'high' });
+    expect(model.requests[0]!.reasoning).toEqual({ mode: 'auto', effort: 'high' });
+    expect(model.requests[0]!.metadata).toBeUndefined();
     expect(model.requests[0]!.maxTokens).toBe(16000);
     expect(model.requests[0]!.tools?.map((t) => t.name)).toEqual(['lookup', 'create_ticket', 'ask_person', 'plan']);
     expect(String(model.requests[0]!.messages[0]!.content)).toContain('call plan');
@@ -228,5 +232,49 @@ describe('thinkingModelOptions', () => {
     expect(thinkingModelOptions({ mode: 'budget', budgetTokens: 8000, effort: 'low' }, 4000)).toEqual({ metadata: { thinking: { type: 'enabled', budget_tokens: 8000 }, reasoningEffort: 'low' }, maxTokens: 12096 });
     expect(thinkingModelOptions({ mode: 'off' })).toBeUndefined();
     expect(thinkingModelOptions(undefined, 2000, { userId: 'u' })).toEqual({ metadata: { userId: 'u' }, maxTokens: 2000 });
+  });
+});
+
+describe('typed reasoning for a session', () => {
+  it('maps thinking to ModelRequest.reasoning, with room in maxTokens', () => {
+    expect(thinkingReasoning({ mode: 'budget', budgetTokens: 8000, display: 'summarized' })).toEqual({ mode: 'on', budgetTokens: 8000, summary: true });
+    expect(thinkingReasoning({ mode: 'off' })).toEqual({ mode: 'off' });
+    expect(skillModelOptions({ mode: 'budget', budgetTokens: 8000 }, 4000)).toEqual({ reasoning: { mode: 'on', budgetTokens: 8000 }, maxTokens: 12096 });
+    expect(skillModelOptions(undefined, undefined, { userId: 'u' })).toEqual({ metadata: { userId: 'u' } });
+    expect(skillModelOptions(undefined)).toBeUndefined();
+  });
+});
+
+describe('a session that knows its model', () => {
+  const weak = { vision: false, pdf: false, audioIn: false, structuredOutput: false, toolUse: false, source: 'declared' as const };
+  it('caps the direct tools at the profile budget through deferTools', async () => {
+    expect(skillDirectToolLimit({ directToolLimit: 20, profile: { ...weak, agentic: { toolCalling: 'native', structured: 'json_schema', reasoningControl: 'adaptive', reasoningReplay: 'signed', toolBudget: 8 } } })).toBe(8);
+    expect(skillDirectToolLimit({ directToolLimit: 3 })).toBe(3);
+    expect(skillDirectToolLimit({})).toBeUndefined();
+    const limits: number[] = [];
+    const { session, model } = setup([{ text: 'hi' }], {
+      profile: { ...weak, agentic: { toolCalling: 'native', structured: 'json_schema', reasoningControl: 'adaptive', reasoningReplay: 'none', toolBudget: 1 } },
+      deferTools: (allowed, limit) => { limits.push(limit); const r = weaveToolRegistry(); for (const t of allowed.list().slice(0, limit)) r.register(t); return r; },
+    });
+    await session.turn(ctx, { kind: 'message', owner: 'ann', text: 'hello' });
+    expect(limits).toEqual([1]);
+    expect(model.requests[0]!.tools?.map((t) => t.name)).toEqual(['lookup', 'ask_person']);
+  });
+
+  it('turns planning on for a model that cannot be asked to think, unless the spec says no', async () => {
+    const profile = { ...weak, agentic: { toolCalling: 'native' as const, structured: 'json_schema' as const, reasoningControl: 'none' as const, reasoningReplay: 'none' as const, toolBudget: 20 } };
+    const on = setup([{ text: 'hi' }], { profile });
+    await on.session.turn(ctx, { kind: 'message', owner: 'ann', text: 'hello' });
+    expect(on.model.requests[0]!.tools?.map((t) => t.name)).toContain('plan');
+    const off = setup([{ text: 'hi' }], { profile, planning: false });
+    await off.session.turn(ctx, { kind: 'message', owner: 'ann', text: 'hello' });
+    expect(off.model.requests[0]!.tools?.map((t) => t.name)).not.toContain('plan');
+  });
+
+  it('drops a thinking request the model cannot take', async () => {
+    const profile = { ...weak, agentic: { toolCalling: 'native' as const, structured: 'json_schema' as const, reasoningControl: 'none' as const, reasoningReplay: 'none' as const } };
+    const { session, model } = setup([{ text: 'hi' }], { profile, thinking: { mode: 'adaptive' } });
+    await session.turn(ctx, { kind: 'message', owner: 'ann', text: 'hello' });
+    expect(model.requests[0]!.reasoning).toBeUndefined();
   });
 });

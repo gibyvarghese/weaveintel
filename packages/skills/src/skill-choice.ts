@@ -15,6 +15,13 @@
  *      words; a low-confidence pick of a skill with side effects becomes a clarify between it and the next best;
  *   5. if the model fails (throws, times out, answers nonsense) the lexical top is used only when it clearly matched
  *      (`minScore`) and has no side effects; otherwise `none`. A failure never lands on a side-effecting skill.
+ *      When the caller passes the model's capability `profile` (a weaker model that may answer in loose text), an
+ *      answer that cannot be read is not guessed at: the person is asked to pick between the top two of the
+ *      code-ranked shortlist (`clarify`).
+ *
+ * Any model: `skillSelectorFromModel(model, { profile })` builds the `select` call for a model of any strength — a
+ * JSON schema where the model supports one, JSON mode or a prompted fenced block where it does not (the
+ * `structuredFallbackRequest` of `@weaveintel/core`), the answer read out of the text, and one repair round-trip.
  *
  * What it never does: look at a skill that is not in `skills`; pick a skill whose `entry` is `button` for a chat
  * message; trust a skill id, an option or a confidence the model wrote.
@@ -26,6 +33,8 @@
  * injected by the host.
  */
 
+import type { ExecutionContext, Model, ModelCapabilityProfile, ModelRequest } from '@weaveintel/core';
+import { agenticOf, jsonFromText, structuredFallbackRequest, weaveContext } from '@weaveintel/core';
 import type { SkillDefinition, SkillOpenRun, SkillRunWaiting } from './types.js';
 import {
   hybridSkillRetriever,
@@ -166,11 +175,10 @@ export function skillSelectData(input: Omit<SkillSelectInput, 'data'>): string {
 export function parseSkillSelectAnswer(raw: unknown): SkillSelectAnswer | undefined {
   let v = raw;
   if (typeof v === 'string') {
-    try {
-      v = JSON.parse(v);
-    } catch {
-      return undefined;
-    }
+    // Plain JSON, a fenced block, or JSON inside a sentence (models without a schema mode answer like that).
+    const j = jsonFromText(v);
+    if (!j.ok) return undefined;
+    v = j.value;
   }
   if (typeof v !== 'object' || v === null) return undefined;
   const o = v as Record<string, unknown>;
@@ -238,6 +246,11 @@ export interface ChooseSkillInput {
   readonly settings?: Partial<SkillChooserSettings>;
   /** How a clarify is asked, given the option names. Default: "Do you want A or B?". */
   readonly clarifyQuestion?: (names: readonly string[]) => string;
+  /**
+   * The selector model's capability profile. When given, an answer that cannot be read becomes a clarify between
+   * the top two of the code-ranked shortlist (never a guess); without it, the lexical fallback of step 5 applies.
+   */
+  readonly profile?: Pick<ModelCapabilityProfile, 'agentic'>;
 }
 
 /** What `chooseSkill` decided for one message. */
@@ -401,6 +414,16 @@ export async function chooseSkill(input: ChooseSkillInput): Promise<SkillChoiceR
     return fallback(e instanceof Error && /timed out/.test(e.message) ? 'the selector timed out' : 'the selector failed', undefined);
   }
   const answer = parseSkillSelectAnswer(raw);
+  if (!answer && input.profile) {
+    // A model that may answer loosely, and did: ask the person between the two the code ranked first.
+    const top = listIds.slice(0, 2);
+    const note = 'the selector answered something unreadable; asking between the top of the shortlist';
+    if (top.length === 2) {
+      const names = top.map((id) => byId.get(id)?.name ?? id);
+      return { choice: { kind: 'clarify', options: top, question: (input.clarifyQuestion ?? defaultClarify)(names) }, trace: { shortlist: traceList, modelAnswer: raw, decidedBy: 'fallback', note } };
+    }
+    return { choice: { kind: 'none', reason: 'No skill chosen (the selector answered something unreadable).' }, trace: { shortlist: traceList, modelAnswer: raw, decidedBy: 'fallback', note } };
+  }
   if (!answer) return fallback('the selector answered something unreadable', raw);
 
   // 4. Check the answer.
@@ -447,6 +470,54 @@ export async function chooseSkill(input: ChooseSkillInput): Promise<SkillChoiceR
       return none('No skill clearly fits.', 'guard', 'clarify without two valid options');
     }
   }
+}
+
+// ─── The selector call on any model ──────────────────────────────────────────
+
+export interface SkillSelectorModelOptions {
+  /** The model's capability profile; absent = the weakest (a prompted JSON block). */
+  readonly profile?: Pick<ModelCapabilityProfile, 'agentic'>;
+  /** The context for the model call (default: a fresh one). */
+  readonly ctx?: ExecutionContext | (() => ExecutionContext);
+  /** Output token cap (default 300). */
+  readonly maxTokens?: number;
+}
+
+/** The selector request for a model: the prompt and data, asking for `SKILL_SELECT_SCHEMA` the way the model can answer. */
+export function skillSelectRequest(input: SkillSelectInput, profile?: Pick<ModelCapabilityProfile, 'agentic'>, maxTokens = 300): ModelRequest {
+  const req: ModelRequest = {
+    messages: [
+      { role: 'system', content: SKILL_SELECT_PROMPT },
+      { role: 'user', content: input.data },
+    ],
+    responseFormat: { type: 'json_schema', name: SKILL_SELECT_SCHEMA_NAME, strict: true, schema: SKILL_SELECT_SCHEMA as never },
+    temperature: 0,
+    maxTokens,
+  };
+  return structuredFallbackRequest(req, agenticOf(profile).structured);
+}
+
+/**
+ * A `select` function over a model of any strength. The answer is read out of the text and checked; one repair
+ * round-trip when it cannot be read. A still-unreadable answer is returned as its text, so `chooseSkill` treats
+ * it as unreadable (with a `profile`, a clarify — never a guess).
+ */
+export function skillSelectorFromModel(model: Model, opts: SkillSelectorModelOptions = {}): SkillSelectFn {
+  return async (input) => {
+    const ctx = typeof opts.ctx === 'function' ? opts.ctx() : opts.ctx ?? weaveContext({});
+    const req = skillSelectRequest(input, opts.profile, opts.maxTokens);
+    const first = await model.generate(ctx, req);
+    if (parseSkillSelectAnswer(first.content)) return first.content;
+    const second = await model.generate(ctx, {
+      ...req,
+      messages: [
+        ...req.messages,
+        { role: 'assistant', content: first.content },
+        { role: 'user', content: 'That answer could not be read. Answer again with the JSON object only: {"choice": "skill" | "none" | "clarify" | "stay", "skill"?: "<id>", "options"?: ["<id>", "<id>"], "reason": "<short reason>"}.' },
+      ],
+    });
+    return second.content;
+  };
 }
 
 // ─── Quality gate: overlapping skills ────────────────────────────────────────

@@ -17,6 +17,8 @@ import {
   resolveDateTime,
   resolveRecord,
   resolveValueTool,
+  readResolveArgs,
+  looseArgumentsFrom,
   type RecordHit,
   type RecordPorts,
   type ResolvedValue,
@@ -496,5 +498,28 @@ describe('resolve_value tool', () => {
     ).toBe(true);
     expect((await call({ kind: 'group', words: 'network team' })).isError).toBe(true);
     expect((await call({ kind: 'bogus', words: 'x' })).isError).toBe(true);
+  });
+
+  it('reads the loose arguments a prompted-tools model sends, only when its profile says so', async () => {
+    const weak = { agentic: { toolCalling: 'prompted' as const, structured: 'prompted' as const, reasoningControl: 'none' as const, reasoningReplay: 'none' as const } };
+    const loose = resolveValueTool({
+      now: () => NOW,
+      zoneOf: () => AKL,
+      recordPortsFor: () => undefined,
+      choicesOf: async () => PRIORITY,
+      profile: weak,
+    });
+    const run = (args: Record<string, unknown>, t = loose) => t.invoke(ctx, { name: 'resolve_value', arguments: args } as never);
+    expect((await run({ kind: 'Choice', table: 'incident', field: 'priority', text: ' p1 ' })).content).toContain('Use 1 (Critical)');
+    expect((await run({ arguments: JSON.stringify({ kind: 'datetime', words: 'today morning at 10', normalized: '2026-11-29T10:00' }) })).content).toMatch(/^Use 2026-11-28T21:00:00.000Z/);
+    // An unreadable kind is never guessed; the model is told how to call again or to ask.
+    const bad = await run({ kind: 'thing', words: 'x' });
+    expect(bad.isError).toBe(true);
+    expect(bad.content).toContain('ask the person');
+    // The same loose call on a tool without a weak profile is read strictly.
+    expect((await call({ kind: 'Choice', table: 'incident', field: 'priority', text: 'p1' })).isError).toBe(true);
+    expect(looseArgumentsFrom(weak)).toBe(true);
+    expect(looseArgumentsFrom({ agentic: { ...weak.agentic, toolCalling: 'native', structured: 'json_schema' } })).toBe(false);
+    expect(readResolveArgs({ kind: 'date', words: 'x', normalized: 'n' }, false)).toEqual({ kind: 'date', words: 'x' });
   });
 });

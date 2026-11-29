@@ -162,6 +162,9 @@ export {
   weaveSkillSession,
   createInMemorySkillRunStore,
   thinkingModelOptions,
+  thinkingReasoning,
+  skillModelOptions,
+  skillDirectToolLimit,
   type SkillSession,
   type SkillSessionOptions,
   type SkillSessionSpec,
@@ -176,3 +179,16 @@ export {
   type SkillTurnOutcome,
   type SkillTurnFailure,
 } from './skill-session.js';
+// One agent, any model: adapt a model to its capability profile (prompted tools, one call, structure, reasoning).
+export {
+  adaptModelForAgent,
+  adaptReasoningRequest,
+  promptedToolInstructions,
+  readPromptedReply,
+  toolTurnsAsText,
+  estimateRequestTokens,
+  fitToContext,
+  type AdaptModelOptions,
+  type ModelAdaptEvent,
+  type PromptedReply,
+} from './model-adapter.js';
