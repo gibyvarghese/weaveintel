@@ -28,6 +28,7 @@ import { weaveCapabilities, normalizeError, deadlineSignal } from '@weaveintel/c
 import { weaveRegisterModel } from '@weaveintel/core/models';
 
 import type { AnthropicProviderOptions } from './shared.js';
+import { learnRefusal, refusedSettings, sanitizeOutputSchema, stripRefused } from './anthropic-compat.js';
 import {
   DEFAULT_BASE_URL,
   resolveApiKey,
@@ -151,7 +152,7 @@ export function weaveAnthropicModel(
           body['output_config'] = {
             format: {
               type: 'json_schema',
-              schema: request.responseFormat.schema,
+              schema: sanitizeOutputSchema(request.responseFormat.schema),
             },
           };
         }
@@ -166,10 +167,16 @@ export function weaveAnthropicModel(
 
       const signal = deadlineSignal(ctx);
 
+      stripRefused(body, refusedSettings(modelId));
       try {
-        const raw = (await anthropicRequest(
-          baseUrl, '/v1/messages', body, headers, signal,
-        )) as Record<string, unknown>;
+        let raw: Record<string, unknown>;
+        try {
+          raw = (await anthropicRequest(baseUrl, '/v1/messages', body, headers, signal)) as Record<string, unknown>;
+        } catch (err) {
+          // A model that refuses a sampling setting or a forced tool: send once more without it, and remember.
+          if (!learnRefusal(modelId, body, err)) throw err;
+          raw = (await anthropicRequest(baseUrl, '/v1/messages', body, headers, signal)) as Record<string, unknown>;
+        }
         return parseResponse(raw, modelId);
       } catch (err) {
         throw normalizeError(err, 'anthropic');
@@ -213,10 +220,22 @@ export function weaveAnthropicModel(
 
       const signal = deadlineSignal(ctx);
 
+      stripRefused(body, refusedSettings(modelId));
+
       return (async function* (): AsyncIterable<StreamChunk> {
         const state = createAnthropicStreamState(modelId);
-        for await (const evt of anthropicStreamRequest(baseUrl, '/v1/messages', body, headers, signal)) {
-          yield* parseStreamEvent(evt, state);
+        let started = false;
+        try {
+          for await (const evt of anthropicStreamRequest(baseUrl, '/v1/messages', body, headers, signal)) {
+            started = true;
+            yield* parseStreamEvent(evt, state);
+          }
+        } catch (err) {
+          // Refused before anything streamed: send once more without the refused setting, and remember.
+          if (started || !learnRefusal(modelId, body, err)) throw err;
+          for await (const evt of anthropicStreamRequest(baseUrl, '/v1/messages', body, headers, signal)) {
+            yield* parseStreamEvent(evt, state);
+          }
         }
       })();
     },
