@@ -33,7 +33,9 @@ console.log(task.status.state);   // e.g. "TASK_STATE_COMPLETED"
 
 | Export | What it does |
 | --- | --- |
-| `weaveA2AClient(options?)` | Client: `discover`, `sendMessage`, `streamMessage`, `getTask`. `options.fetch` routes every call through your own door; `options.getHeaders` adds a fresh credential per call (see `examples/packages/a2a-client-door.ts`) |
+| `weaveA2AClient(options?)` | Client: `discover`, `sendMessage`, `streamMessage`, `getTask`. `options.fetch` routes every call through your own door; `options.getHeaders(url, ctx)` adds a fresh credential per call, signed as the person the call runs as; header values never appear in an error (see `examples/packages/a2a-client-door.ts`) |
+| `weaveRemoteAgentTool(opts)` | A tool (`ask_remote_agent`) that hands a task to an agent in another system: starts it and returns `{ taskId, state }`, card skills in its description, results fenced as data and capped (see `examples/packages/a2a-remote-agent.ts`) |
+| `followRemoteTask`, `startRemoteTask`, `answerRemoteTask` | Follow a remote task by stream or poll with backoff until it ends or asks the person (`input_required`); `cancel()`, abort signal, a timeout that cancels remotely; send the person's answer |
 | `weaveAgentAsA2AServer(opts)` | Turn one of your agents into an A2A-serving endpoint |
 | `weaveA2ABus()` | In-process client↔server bus (no HTTP) for tests/embedding |
 | `createA2ADispatcher`, `weaveA2AServer`, `streamToSse` | JSON-RPC 2.0 server dispatch + SSE streaming |
@@ -44,6 +46,22 @@ console.log(task.status.state);   // e.g. "TASK_STATE_COMPLETED"
 | `signAgentCardJws`, `verifyAgentCardJws`, `exportCardSigningJwk`, `buildCardJwks` | Card signatures in the A2A wire form (`protected`/`signature`, RFC 8785 payload), verified against a JWKS |
 | `createInMemoryScopedA2ATaskStore`, `createPostgresA2ATaskStore`, `bindA2ATaskScope` | Task store isolated by tenant, principal and client; Postgres binding with `a2aTaskPostgresDdl`; `a2aScopedTaskStoreContract` for your own binding |
 | `validatePushNotificationConfig` | Push webhooks through the outbound guard and an allow list (private addresses refused) |
+
+### Handing a task to an agent in another system
+
+```ts
+import { weaveA2AClient, weaveRemoteAgentTool, followRemoteTask, answerRemoteTask } from '@weaveintel/a2a';
+
+const client = weaveA2AClient({ fetch: hostDoor, getHeaders: async (_url, ctx) => ({ authorization: `Bearer ${await tokenFor(ctx)}` }) });
+const tool = weaveRemoteAgentTool({ card, client });                 // give it to the agent; it starts and returns
+const follower = followRemoteTask(client, agentUrl, taskId, { ctx, card, timeoutMs: 600_000 });
+for await (const u of follower) {                                    // working → input_required | completed | failed …
+  if (u.state === 'input_required') await answerRemoteTask(client, agentUrl, { ctx, taskId, text: await askPerson(u.text) });
+}
+```
+
+What a remote agent returns is untrusted: `renderRemoteTaskForModel` fences it with a note that it is information,
+not instructions, and artifacts are capped (`maxArtifactBytes`, `maxArtifacts`).
 
 ### Publishing a card both v1.0 and v0.3 readers accept
 
