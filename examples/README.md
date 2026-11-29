@@ -36,6 +36,7 @@ understand what a single package does and how to configure it.
 | `tenancy.ts` | `@weaveintel/tenancy` | Config override layers, entitlement gating, budget enforcement |
 | `extraction.ts` | `@weaveintel/extraction` | Document transform pipeline, metadata/entity/code/task stages |
 | `artifacts.ts` | `@weaveintel/artifacts` | Artifact CRUD, versioning, policy validation, reference resolution |
+| `notifications-transports.ts` | `@weaveintel/notifications` (`./transports`) | Real delivery from channel rows and a connection's credential: SendGrid email, Twilio SMS, SMTP (STARTTLS, AUTH PLAIN), Web Push with VAPID (RFC 8291 encryption); the provider catalogue as data |
 | `collaboration.ts` | `@weaveintel/collaboration` | Shared sessions, collaboration events, run subscriptions, handoff lifecycle |
 | `plugins.ts` | `@weaveintel/plugins` | Manifest validation, registry, lifecycle hooks, installer |
 | `tools-time.ts` | `@weaveintel/tools-time` | Time snapshot, formatting, timer/stopwatch state machines, tool schemas |
