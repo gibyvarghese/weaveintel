@@ -1,7 +1,30 @@
 // SPDX-License-Identifier: MIT
 
 // ── Client + bus ───────────────────────────────────────────────────────────────
-export { weaveA2AClient, weaveA2ABus, type A2AClientOptions } from './a2a.js';
+export { weaveA2AClient, weaveA2ABus, a2aSafeUrl, type A2AClientOptions, type A2AHttpClient } from './a2a.js';
+
+// ── Remote agents: start a task elsewhere, follow it, answer it, and the tool (0.5.0) ──
+export {
+  weaveRemoteAgentTool,
+  startRemoteTask,
+  followRemoteTask,
+  answerRemoteTask,
+  normalizeRemoteTask,
+  remoteTaskState,
+  renderRemoteTaskForModel,
+  describeRemoteAgent,
+  REMOTE_AGENT_UNTRUSTED_NOTE,
+  type RemoteTaskState,
+  type RemoteTaskUpdate,
+  type RemoteArtifact,
+  type RemoteResultLimits,
+  type StartRemoteTaskOptions,
+  type AnswerRemoteTaskOptions,
+  type FollowRemoteTaskOptions,
+  type RemoteTaskFollower,
+  type RemoteAgentToolOptions,
+  type RemoteAgentToolResult,
+} from './remote-agent.js';
 
 // ── Task store (Phase 3) ───────────────────────────────────────────────────────
 export {
