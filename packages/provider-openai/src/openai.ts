@@ -33,6 +33,7 @@ import {
 import { weaveRegisterModel, weaveRegisterEmbedding } from '@weaveintel/core/models';
 import { openaiAdapter, translate } from '@weaveintel/tools/schema';
 import { openaiFetch, openaiFetchStream } from './_fetch.js';
+import { determineCapabilities, resolveOpenAIModelMetadata, chatReasoningEffort } from './openai-models.js';
 
 // ─── Configuration ───────────────────────────────────────────
 
@@ -369,96 +370,6 @@ function buildOpenAITools(tools: ModelRequest['tools']): unknown[] | undefined {
   return translate(tools, openaiAdapter);
 }
 
-interface OpenAIModelMetadata {
-  pattern: RegExp;
-  capabilities: CapabilityId[];
-  maxContextTokens: number;
-}
-
-const OPENAI_MODEL_METADATA: OpenAIModelMetadata[] = [
-  {
-    // Audio-input chat models read audio, not images.
-    pattern: /^gpt-4o(?:-mini)?-audio/i,
-    capabilities: [
-      Capabilities.Chat,
-      Capabilities.Streaming,
-      Capabilities.ToolCalling,
-      Capabilities.AudioInput,
-    ],
-    maxContextTokens: 128_000,
-  },
-  {
-    pattern: /^gpt-4o/i,
-    capabilities: [
-      Capabilities.Chat,
-      Capabilities.Streaming,
-      Capabilities.ToolCalling,
-      Capabilities.StructuredOutput,
-      Capabilities.Vision,
-      Capabilities.Multimodal,
-      Capabilities.PdfInput,
-    ],
-    maxContextTokens: 128_000,
-  },
-  {
-    pattern: /^gpt-(?:4\.1|5)/i,
-    capabilities: [
-      Capabilities.Chat,
-      Capabilities.Streaming,
-      Capabilities.ToolCalling,
-      Capabilities.StructuredOutput,
-      Capabilities.Vision,
-      Capabilities.Multimodal,
-      Capabilities.PdfInput,
-    ],
-    maxContextTokens: 400_000,
-  },
-  {
-    pattern: /^gpt-4(?:$|-)/i,
-    capabilities: [
-      Capabilities.Chat,
-      Capabilities.Streaming,
-      Capabilities.ToolCalling,
-      Capabilities.StructuredOutput,
-    ],
-    maxContextTokens: 128_000,
-  },
-  {
-    pattern: /^gpt-3\.5/i,
-    capabilities: [
-      Capabilities.Chat,
-      Capabilities.Streaming,
-      Capabilities.ToolCalling,
-      Capabilities.StructuredOutput,
-    ],
-    maxContextTokens: 16_385,
-  },
-  {
-    pattern: /^o[134](?:$|-)/i,
-    capabilities: [
-      Capabilities.Chat,
-      Capabilities.Streaming,
-      Capabilities.Reasoning,
-    ],
-    maxContextTokens: 128_000,
-  },
-];
-
-const OPENAI_DEFAULT_METADATA: OpenAIModelMetadata = {
-  // Unknown model variants fail conservatively on capability claims.
-  pattern: /.*/,
-  capabilities: [Capabilities.Chat, Capabilities.Streaming],
-  maxContextTokens: 16_385,
-};
-
-function resolveOpenAIModelMetadata(modelId: string): OpenAIModelMetadata {
-  return OPENAI_MODEL_METADATA.find(m => m.pattern.test(modelId)) ?? OPENAI_DEFAULT_METADATA;
-}
-
-function determineCapabilities(modelId: string): CapabilityId[] {
-  return [...resolveOpenAIModelMetadata(modelId).capabilities];
-}
-
 export function weaveOpenAIModel(
   modelId: string,
   providerOptions?: OpenAIProviderOptions,
@@ -468,12 +379,13 @@ export function weaveOpenAIModel(
   const baseUrl = opts.baseUrl ?? DEFAULT_BASE_URL;
   const headers = makeHeaders(opts, apiKey);
   const caps = weaveCapabilities(...determineCapabilities(modelId));
+  const row = resolveOpenAIModelMetadata(modelId);
 
   const info: ModelInfo = {
     provider: 'openai',
     modelId,
     capabilities: caps.capabilities,
-    maxContextTokens: resolveOpenAIModelMetadata(modelId).maxContextTokens,
+    maxContextTokens: row.maxContextTokens,
   };
 
   return {
@@ -524,10 +436,11 @@ export function weaveOpenAIModel(
       // Phase 7 — reasoning effort (lever L7). Forward provider-agnostic
       // hint stamped by `wrapModelWithReasoningEffort` from
       // @weaveintel/cost-governor onto OpenAI's `reasoning_effort` field.
+      // The older metadata hint wins; otherwise the typed `request.reasoning`, as the model row allows.
       const reasoningEffort = (request.metadata as Record<string, unknown> | undefined)?.['reasoningEffort'];
-      if (typeof reasoningEffort === 'string' && reasoningEffort.length > 0) {
-        body['reasoning_effort'] = reasoningEffort;
-      }
+      const effort = typeof reasoningEffort === 'string' && reasoningEffort.length > 0 ? reasoningEffort : chatReasoningEffort(row, request.reasoning);
+      if (effort) body['reasoning_effort'] = effort;
+      if (request.parallelToolCalls !== undefined && request.tools?.length) body['parallel_tool_calls'] = request.parallelToolCalls;
 
       const signal = deadlineSignal(ctx);
 
@@ -582,10 +495,11 @@ export function weaveOpenAIModel(
       }
 
       // Phase 7 — reasoning effort (lever L7). Forward to streaming too.
+      // The older metadata hint wins; otherwise the typed `request.reasoning`, as the model row allows.
       const reasoningEffort = (request.metadata as Record<string, unknown> | undefined)?.['reasoningEffort'];
-      if (typeof reasoningEffort === 'string' && reasoningEffort.length > 0) {
-        body['reasoning_effort'] = reasoningEffort;
-      }
+      const effort = typeof reasoningEffort === 'string' && reasoningEffort.length > 0 ? reasoningEffort : chatReasoningEffort(row, request.reasoning);
+      if (effort) body['reasoning_effort'] = effort;
+      if (request.parallelToolCalls !== undefined && request.tools?.length) body['parallel_tool_calls'] = request.parallelToolCalls;
 
       const signal = deadlineSignal(ctx);
 

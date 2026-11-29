@@ -9,9 +9,14 @@
  * small ways (what the "maximum reply length" field is called, where the model
  * name goes, which header carries the key). Each difference is a field of
  * `WireQuirks`, which is data. There is no `if (provider === 'groq')` anywhere.
+ *
+ * Reasoning: `reasoning_content` / `reasoning` fields, and `<think>...</think>` written into the text (many
+ * open-weight reasoners), are read as readable `text` reasoning parts tagged with the adapter kind and the model.
+ * They are never sent back: these servers do not sign reasoning, and earlier thinking in the prompt only costs
+ * tokens. `reasoning_effort` is sent only where the provider's quirks allow it.
  */
 
-import { WeaveIntelError, unsupportedPart, type ContentPart, type Message, type ModelRequest, type ModelResponse, type StreamChunk, type ToolCall } from '@weaveintel/core';
+import { WeaveIntelError, createThinkTagFilter, splitThinkTags, unsupportedPart, type ContentPart, type ReasoningPart, type Message, type ModelRequest, type ModelResponse, type StreamChunk, type ToolCall } from '@weaveintel/core';
 import { profileOfModel } from '../profile.js';
 import { malformed, parseJsonBody, sseData, trimTrailingSlashes } from '../wire.js';
 import type {
@@ -119,6 +124,28 @@ export function toOpenAIMessages(messages: readonly Message[], model?: ModelDesc
   });
 }
 
+/** The `reasoning_effort` word for a request, or undefined when the server or the model row does not take one. */
+function reasoningEffortFor(q: WireQuirks, model: ModelDescription, request: ModelRequest): string | undefined {
+  const r = request.reasoning;
+  if (!r || q.reasoningEffort !== true) return undefined;
+  if ((model.reasoning?.style ?? 'effort') !== 'effort') return undefined;
+  if (r.mode === 'off') return model.reasoning?.off;
+  if (r.mode === 'auto') return r.effort;
+  return r.effort ?? 'medium';
+}
+
+/** Visible text and readable thinking from a reply's content and its reasoning field. */
+function separateThinking(content: string, field: unknown): { text: string; thinking: string } {
+  const own = typeof field === 'string' ? field : '';
+  if (!content.includes('<think>') && !content.includes('</think>')) return { text: content, thinking: own };
+  const split = splitThinkTags(content);
+  return { text: split.text, thinking: [own, split.thinking].filter(Boolean).join('\n\n') };
+}
+
+function textPart(family: string, model: string, text: string): ReasoningPart {
+  return { provider: family, model, kind: 'text', text };
+}
+
 function finishReason(raw: unknown, hasTools: boolean): ModelResponse['finishReason'] {
   if (raw === 'tool_calls' || raw === 'function_call') return 'tool_calls';
   if (raw === 'length') return 'length';
@@ -223,6 +250,9 @@ export function openAICompatibleAdapter(options: OpenAICompatibleAdapterOptions 
     if (request.topP !== undefined) body['top_p'] = request.topP;
     if (request.stop && request.stop.length > 0) body['stop'] = [...request.stop];
     if (request.maxTokens !== undefined) body[q.tokenLimitParam ?? 'max_completion_tokens'] = request.maxTokens;
+    const effort = reasoningEffortFor(q, model, request);
+    if (effort !== undefined) body['reasoning_effort'] = effort;
+    if (request.parallelToolCalls !== undefined && body['tools'] && q.parallelToolCalls !== false) body['parallel_tool_calls'] = request.parallelToolCalls;
     if (stream) {
       body['stream'] = true;
       if (q.streamUsage !== false) body['stream_options'] = { include_usage: true };
@@ -292,16 +322,17 @@ export function openAICompatibleAdapter(options: OpenAICompatibleAdapterOptions 
         const args = fn['arguments'];
         return { id: typeof tc['id'] === 'string' ? tc['id'] : `call_${i}`, name: String(fn['name'] ?? ''), arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}) };
       });
-      const content = message['content'];
-      const reasoning = message['reasoning_content'] ?? message['reasoning'];
+      const raw = message['content'];
+      const { text: content, thinking: reasoning } = separateThinking(typeof raw === 'string' ? raw : '', message['reasoning_content'] ?? message['reasoning']);
       return {
         id: typeof body['id'] === 'string' ? body['id'] : '',
-        content: typeof content === 'string' ? content : '',
+        content,
+        ...(reasoning !== '' ? { reasoningParts: [textPart(call.provider.kind, model.id, reasoning)] } : {}),
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
         finishReason: finishReason(choice['finish_reason'], toolCalls.length > 0),
         usage: usageOf(body['usage'] as Json | undefined),
         model: typeof body['model'] === 'string' ? body['model'] : model.id,
-        ...(typeof reasoning === 'string' && reasoning !== '' ? { reasoning } : {}),
+        ...(reasoning !== '' ? { reasoning } : {}),
       };
     },
 
@@ -309,6 +340,8 @@ export function openAICompatibleAdapter(options: OpenAICompatibleAdapterOptions 
       const q = quirksOf(call);
       const res = await call.transport.open(await post(call, q.chatPath ?? '/chat/completions', model.id, chatBody(call, model, request, true)));
       if (!res.body) throw malformed(label(call), 'the stream had no body');
+      const think = createThinkTagFilter({ startInThink: q.thinkOpensImplicitly === true });
+      let thought = '';
       for await (const data of sseData(res.body)) {
         let chunk: Json;
         try {
@@ -323,9 +356,13 @@ export function openAICompatibleAdapter(options: OpenAICompatibleAdapterOptions 
         }
         const choice = (chunk['choices'] as Json[] | undefined)?.[0];
         const delta = choice?.['delta'] as Json | undefined;
-        if (typeof delta?.['content'] === 'string' && delta['content'] !== '') yield { type: 'text', text: delta['content'] };
+        if (typeof delta?.['content'] === 'string' && delta['content'] !== '') {
+          const piece = think.push(delta['content']);
+          if (piece.thinking !== '') { thought += piece.thinking; yield { type: 'reasoning', reasoning: piece.thinking }; }
+          if (piece.text !== '') yield { type: 'text', text: piece.text };
+        }
         const reasoning = delta?.['reasoning_content'] ?? delta?.['reasoning'];
-        if (typeof reasoning === 'string' && reasoning !== '') yield { type: 'reasoning', reasoning };
+        if (typeof reasoning === 'string' && reasoning !== '') { thought += reasoning; yield { type: 'reasoning', reasoning }; }
         for (const tc of (delta?.['tool_calls'] as Json[] | undefined) ?? []) {
           const fn = tc['function'] as Json | undefined;
           yield {
@@ -339,6 +376,10 @@ export function openAICompatibleAdapter(options: OpenAICompatibleAdapterOptions 
         }
         if (chunk['usage']) yield { type: 'usage', usage: usageOf(chunk['usage'] as Json) };
       }
+      const rest = think.flush();
+      if (rest.thinking !== '') { thought += rest.thinking; yield { type: 'reasoning', reasoning: rest.thinking }; }
+      if (rest.text !== '') yield { type: 'text', text: rest.text };
+      if (thought !== '') yield { type: 'reasoning', reasoningPart: textPart(call.provider.kind, model.id, thought) };
       // "done" is always the last piece: the usage figures arrive after the
       // finish marker on servers that send them in the stream.
       yield { type: 'done' };

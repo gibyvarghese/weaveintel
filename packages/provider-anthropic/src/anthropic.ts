@@ -44,8 +44,11 @@ import {
   applySystemCacheControl,
   parseResponse,
   parseStreamEvent,
+  createAnthropicStreamState,
 } from './anthropic-format.js';
+import { applyParallelToolCalls, applyReasoning } from './anthropic-reasoning.js';
 import {
+  resolveAnthropicModelMetadata,
   determineCapabilities,
   getContextWindow,
   getMaxOutputTokens,
@@ -88,6 +91,7 @@ export function weaveAnthropicModel(
   const opts = providerOptions ?? {};
   const baseUrl = opts.baseUrl ?? DEFAULT_BASE_URL;
   const caps = weaveCapabilities(...determineCapabilities(modelId));
+  const row = resolveAnthropicModelMetadata(modelId);
 
   const info: ModelInfo = {
     provider: 'anthropic',
@@ -137,7 +141,6 @@ export function weaveAnthropicModel(
       if (meta.topK != null) body['top_k'] = meta.topK;
       if (request.stop) body['stop_sequences'] = request.stop;
 
-      if (meta.thinking) body['thinking'] = meta.thinking;
       if (meta.citations) body['citations'] = meta.citations;
       // Note: prompt caching is applied to the system content block above (the
       // only effective placement) — a top-level `cache_control` is ignored by
@@ -153,6 +156,9 @@ export function weaveAnthropicModel(
           };
         }
       }
+      // Typed reasoning (or the older metadata.thinking) and the parallel-tool switch.
+      applyReasoning(body, request, meta.thinking, row);
+      applyParallelToolCalls(body, request);
 
       if (meta && (request.metadata as Record<string, unknown>)?.['userId']) {
         body['metadata'] = { user_id: (request.metadata as Record<string, unknown>)['userId'] };
@@ -164,7 +170,7 @@ export function weaveAnthropicModel(
         const raw = (await anthropicRequest(
           baseUrl, '/v1/messages', body, headers, signal,
         )) as Record<string, unknown>;
-        return parseResponse(raw);
+        return parseResponse(raw, modelId);
       } catch (err) {
         throw normalizeError(err, 'anthropic');
       }
@@ -200,15 +206,17 @@ export function weaveAnthropicModel(
       if (request.topP != null) body['top_p'] = request.topP;
       if (meta.topK != null) body['top_k'] = meta.topK;
       if (request.stop) body['stop_sequences'] = request.stop;
-      if (meta.thinking) body['thinking'] = meta.thinking;
       if (meta.citations) body['citations'] = meta.citations;
       // Prompt caching applied to the system block above (effective placement).
+      applyReasoning(body, request, meta.thinking, row);
+      applyParallelToolCalls(body, request);
 
       const signal = deadlineSignal(ctx);
 
       return (async function* (): AsyncIterable<StreamChunk> {
+        const state = createAnthropicStreamState(modelId);
         for await (const evt of anthropicStreamRequest(baseUrl, '/v1/messages', body, headers, signal)) {
-          yield* parseStreamEvent(evt);
+          yield* parseStreamEvent(evt, state);
         }
       })();
     },

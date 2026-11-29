@@ -12,5 +12,6 @@ export {
   weaveLlamaCppConfig,
   weaveLlamaCpp,
   weaveLlamaCppEmbedding,
+  llamacppCapabilityProfile,
   type LlamaCppProviderOptions,
 } from './llamacpp.js';
