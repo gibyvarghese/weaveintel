@@ -38,4 +38,10 @@ describe('inline <think> tags', () => {
   it('leaves plain text alone', () => {
     expect(splitThinkTags('no tags')).toEqual({ text: 'no tags', thinking: '' });
   });
+  it('keeps several blocks apart and stays linear on many unclosed tags', () => {
+    expect(splitThinkTags('a<think>x</think>b<think>y</think>c')).toEqual({ text: 'abc', thinking: 'x\n\ny' });
+    const started = Date.now();
+    splitThinkTags('<think>' + '<think>a'.repeat(50_000));
+    expect(Date.now() - started).toBeLessThan(500);
+  });
 });

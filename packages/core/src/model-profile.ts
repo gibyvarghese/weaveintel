@@ -191,7 +191,20 @@ export function replayableReasoning(
 /** Text with `<think>...</think>` blocks removed, and the thinking they held (an unclosed block at the start counts too). */
 export function splitThinkTags(text: string): { text: string; thinking: string } {
   const thoughts: string[] = [];
-  let out = text.replace(/<think>([\s\S]*?)<\/think>/g, (_m, t: string) => { thoughts.push(t.trim()); return ''; });
+  // A linear scan, not a lazy regex: model output is untrusted, and `<think>` repeated with no close would make a regex
+  // rescan the rest of the text from every one of them (polynomial time).
+  let out = '';
+  let at = 0;
+  for (;;) {
+    const start = text.indexOf('<think>', at);
+    if (start < 0) break;
+    const end = text.indexOf('</think>', start + 7);
+    if (end < 0) break;
+    out += text.slice(at, start);
+    thoughts.push(text.slice(start + 7, end).trim());
+    at = end + 8;
+  }
+  out += text.slice(at);
   const open = out.indexOf('<think>');
   if (open >= 0) { thoughts.push(out.slice(open + 7).trim()); out = out.slice(0, open); }
   const close = out.indexOf('</think>');
