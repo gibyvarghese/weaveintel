@@ -116,3 +116,63 @@ export {
 } from './plan-cache.js';
 // Swarm: a group of agents on one task (plan, fan out, join, check) under hard limits.
 export * from './swarm/index.js';
+// Ending a turn from inside a tool (questions, held writes, hand-overs).
+export { EndTurnSignal, endTurnOf, type EndTurnInfo } from './end-turn.js';
+// Interaction primitives: ask the person, hand over, confirm a write.
+export {
+  createAskPersonTool,
+  createHandoffTool,
+  answerSpecOf,
+  questionOf,
+  answerFits,
+  answerToText,
+  canonicalJson,
+  digestToolCall,
+  createPendingToolCall,
+  confirmDecision,
+  runConfirmedToolCall,
+  heldForConfirmationText,
+  declinedText,
+  changeText,
+  expiredText,
+  mismatchText,
+  ASKED_TEXT,
+  ASK_PERSON_PARAMETERS,
+  SECRET_PATTERN,
+  DEFAULT_CONFIRM_TTL_MS,
+  type AnswerSpec,
+  type PersonQuestion,
+  type PersonAnswer,
+  type AskPayload,
+  type HandoffPayload,
+  type AskPersonToolOptions,
+  type HandoffToolOptions,
+  type PendingToolCall,
+  type PendingToolCallInput,
+  type ConfirmChoice,
+  type ConfirmTap,
+  type ConfirmDecision,
+  type ConfirmEvidence,
+  type ConfirmWrapper,
+  type RunConfirmedOptions,
+  type ConfirmedRunOutcome,
+} from './person-tools.js';
+// Skill sessions: one agent conversation with a person, carried across requests.
+export {
+  weaveSkillSession,
+  createInMemorySkillRunStore,
+  thinkingModelOptions,
+  type SkillSession,
+  type SkillSessionOptions,
+  type SkillSessionSpec,
+  type SkillThinking,
+  type SkillToolCall,
+  type SkillRun,
+  type SkillRunStatus,
+  type SkillRunPending,
+  type SkillRunStore,
+  type SeenValue,
+  type SkillTurnInput,
+  type SkillTurnOutcome,
+  type SkillTurnFailure,
+} from './skill-session.js';

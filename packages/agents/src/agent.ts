@@ -30,6 +30,8 @@ import type {
   EventBus,
   SupervisorConfig,
   ResponseFormat,
+  ModelRequest,
+  Tool,
 } from '@weaveintel/core';
 import {
   WeaveIntelError,
@@ -51,6 +53,7 @@ import {
   type HandoffMetadata,
 } from './handoff.js';
 import type { InterruptHandler, InterruptEvent } from './interrupt.js';
+import { EndTurnSignal, type EndTurnSink } from './end-turn.js';
 import {
   generateRunId,
   type AgentCheckpoint,
@@ -220,7 +223,8 @@ export interface ToolCallingAgentOptions {
   /**
    * P3-1 — HITL interrupt handler: when provided, the agent will call this
    * function before executing any tool call whose tool schema has
-   * `requireApproval: true`, OR when `requireApproval` is set on the agent
+   * `requiresApproval: true` (the name `defineTool`/`weaveTool` set; the older
+   * `requireApproval` spelling is still honoured), OR when `requireApproval` is set on the agent
    * config (apply to ALL tool calls).
    *
    * The handler suspends the agent loop until the returned promise resolves
@@ -408,6 +412,49 @@ export interface ToolCallingAgentOptions {
    * Turning this off sends tool output to the model verbatim.
    */
   toolResultQuarantine?: boolean;
+  /**
+   * Request options sent with EVERY model call of the run (`generate` and `stream`). This is how
+   * provider options reach the model: thinking and reasoning ride in `metadata` (Anthropic reads
+   * `metadata.thinking`, e.g. `{ type: 'adaptive' }`; OpenAI reads `metadata.reasoningEffort`), and
+   * `maxTokens` must leave room for a thinking budget. The loop's own fields (messages, tools,
+   * toolChoice, responseFormat) always win.
+   */
+  modelOptions?: Pick<ModelRequest, 'metadata' | 'maxTokens' | 'temperature' | 'topP' | 'promptCache' | 'stop'>;
+}
+
+/**
+ * The model's tool definitions, re-read from the registry each step so a tool registered mid-run
+ * (for example by a `find_tools` call) is offered on the next step. Rebuilt only when the
+ * registry's tools change, so an unchanged registry costs one `list()` per step.
+ */
+function liveToolDefinitions(reg: ToolRegistry): () => ReturnType<ToolRegistry['toDefinitions']> {
+  let seen: Tool[] | undefined;
+  let defs: ReturnType<ToolRegistry['toDefinitions']> = [];
+  return () => {
+    const now = reg.list();
+    if (!seen || now.length !== seen.length || now.some((t, i) => t !== seen![i])) {
+      seen = now;
+      defs = reg.toDefinitions();
+    }
+    return defs;
+  };
+}
+
+/**
+ * A registry that shows `extra` tools on top of a live `base` registry (an extra wins on a name
+ * clash). Registering goes to the base, so tools added mid-run stay visible.
+ */
+function overlayToolRegistry(base: ToolRegistry, extra: readonly Tool[]): ToolRegistry {
+  const extras = new Map(extra.map((t) => [t.schema.name, t] as const));
+  const list = (): Tool[] => [...base.list().filter((t) => !extras.has(t.schema.name)), ...extras.values()];
+  return {
+    register: (t) => base.register(t),
+    unregister: (name) => base.unregister(name),
+    get: (name) => extras.get(name) ?? base.get(name),
+    list,
+    listByTag: (tag) => list().filter((t) => t.schema.tags?.includes(tag)),
+    toDefinitions: () => list().map((t) => ({ name: t.schema.name, description: t.schema.description, parameters: t.schema.parameters })),
+  };
 }
 
 /**
@@ -678,10 +725,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
   if (opts.handoffs && opts.handoffs.length > 0) {
     const handoffTools = buildHandoffTools(opts.handoffs, null);
     if (handoffTools.length > 0) {
-      const merged = weaveToolRegistry();
-      for (const t of baseToolReg.list()) merged.register(t);
-      for (const t of handoffTools) merged.register(t);
-      toolReg = merged;
+      toolReg = overlayToolRegistry(baseToolReg, handoffTools);
     }
   }
 
@@ -716,6 +760,8 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
         : undefined;
       // P3-2 — handoff feedback messages to inject after a modification
       const pendingHandoffFeedback: string[] = [];
+      // A tool that throws EndTurnSignal ends the turn after its batch.
+      const endTurn: EndTurnSink = {};
       // P5-1 — checkpoint state
       const checkpointOpts = opts.checkpoint;
       const activeRunId = checkpointOpts?.runId ?? generateRunId(config.name);
@@ -780,21 +826,21 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
       const quarantine = createToolQuarantine(opts.toolResultQuarantine !== false, toolReg);
       quarantine.prepare(messages);
 
-      // Build tool definitions for the model
-      const toolDefs = toolReg.toDefinitions();
+      // Tool definitions for the model, re-read each step (tools may be added mid-run).
+      const currentToolDefs = liveToolDefinitions(toolReg);
 
       try {
         for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
           // Context checks
           if (isExpired(ctx)) {
             await saveCheckpoint(messages, steps, stepIdx, 'cancelled');
-            return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'cancelled');
+            return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'cancelled', undefined, messages);
           }
 
           // Budget check
           if (config.maxTokenBudget && (totalPromptTokens + totalCompletionTokens) >= config.maxTokenBudget) {
             await saveCheckpoint(messages, steps, stepIdx, 'budget_exceeded');
-            return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'budget_exceeded');
+            return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'budget_exceeded', undefined, messages);
           }
 
           // Policy check
@@ -803,7 +849,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
             const decision = await policy.shouldContinue(ctx, steps, usage);
             if (!decision.continue) {
               await saveCheckpoint(messages, steps, stepIdx, 'cancelled');
-              return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'cancelled');
+              return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'cancelled', undefined, messages);
             }
           }
 
@@ -845,11 +891,13 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
           }
 
           // Call model (P2-2: pass responseFormat when outputSchema is configured)
+          const toolDefs = currentToolDefs();
           const response = await withObservedSpan(
             ctx,
             'agents.model.generate',
             { agent: config.name, stepIndex: stepIdx, mode: 'run' },
             () => model.generate(ctx, {
+              ...opts.modelOptions,
               messages: generateMessages,
               tools: toolDefs.length > 0 ? toolDefs : undefined,
               toolChoice: toolDefs.length > 0 ? 'auto' : undefined,
@@ -875,7 +923,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
             if (parallel) {
               const toolResults = await Promise.all(
                 response.toolCalls.map((tc) =>
-                  executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, toolRetryOpts, interruptOpts, pendingHandoffFeedback, opts.complianceTools),
+                  executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, toolRetryOpts, interruptOpts, pendingHandoffFeedback, opts.complianceTools, endTurn),
                 ),
               );
               for (const toolStep of toolResults) {
@@ -893,7 +941,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
             } else {
               for (const tc of response.toolCalls) {
                 const toolStep = await executeToolCall(
-                  ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, toolRetryOpts, interruptOpts, pendingHandoffFeedback, opts.complianceTools,
+                  ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, toolRetryOpts, interruptOpts, pendingHandoffFeedback, opts.complianceTools, endTurn,
                 );
                 steps.push(toolStep);
                 toolCallCount++;
@@ -923,6 +971,14 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
               stepIndex: stepIdx,
               type: 'tool_call',
             }, ctx));
+
+            // A tool ended the turn (a question, a write waiting for confirmation, ...): stop here.
+            if (endTurn.first) {
+              await saveCheckpoint(messages, steps, stepIdx + 1, 'needs_approval');
+              eventBus?.emit(weaveEvent(EventTypes.AgentRunEnd, { agent: config.name, status: 'needs_approval', steps: steps.length }, ctx));
+              void weaveAudit(ctx, { action: 'agent.run.end', outcome: 'success', resource: config.name, details: { steps: steps.length, status: 'needs_approval', endTurnTool: endTurn.first.toolName } });
+              return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'needs_approval', { endTurn: endTurn.first }, messages);
+            }
 
             // P5-1: Periodic checkpoint after tool-call steps.
             if (checkpointOpts && stepIdx % checkpointInterval === 0) {
@@ -957,7 +1013,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
               steps.push(deniedStep);
               // M-21: return 'guardrail_denied' so callers can distinguish a
               // policy-blocked response from a legitimate completion.
-              return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'guardrail_denied');
+              return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'guardrail_denied', undefined, messages);
             }
             if (outputDecision.redactedText !== undefined) {
               finalContent = outputDecision.redactedText;
@@ -1135,12 +1191,13 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
           return buildResult(
             steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'completed',
             Object.keys(completedMeta).length > 0 ? completedMeta : undefined,
+            [...messages, { role: 'assistant', content: finalContent }],
           );
         }
 
         // Max steps exceeded — P5-1: save terminal failure checkpoint.
         await saveCheckpoint(messages, steps, steps.length, 'failed');
-        return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'failed');
+        return buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'failed', undefined, messages);
       } catch (err) {
         // P3-2: HandoffSignal from a transfer_to_<name> tool — execute the
         // target agent and return its result as our own result.
@@ -1209,6 +1266,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
         : undefined;
       // P3-2 — handoff feedback messages to inject after a modification
       const streamPendingHandoffFeedback: string[] = [];
+      const streamEndTurn: EndTurnSink = {};
 
       const messages: Message[] = [];
       if (config.instructions) {
@@ -1223,7 +1281,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
       const quarantine = createToolQuarantine(opts.toolResultQuarantine !== false, toolReg);
       quarantine.prepare(messages);
 
-      const toolDefs = toolReg.toDefinitions();
+      const currentToolDefs = liveToolDefinitions(toolReg);
 
       try {
       for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
@@ -1257,6 +1315,8 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
           }
         }
 
+        const toolDefs = currentToolDefs();
+
         // Check if model supports streaming
         if (model.stream) {
           let accText = '';
@@ -1268,6 +1328,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
             'agents.model.stream',
             { agent: config.name, stepIndex: stepIdx, mode: 'stream' },
             () => Promise.resolve(model.stream!(ctx, {
+              ...opts.modelOptions,
               messages: streamGenerateMessages,
               tools: toolDefs.length > 0 ? toolDefs : undefined,
               toolChoice: toolDefs.length > 0 ? 'auto' : undefined,
@@ -1305,7 +1366,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
               }
               const toolResults = await Promise.all(
                 accToolCalls.map((tc) =>
-                  executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, streamToolRetryOpts, streamInterruptOpts, streamPendingHandoffFeedback, opts.complianceTools),
+                  executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, streamToolRetryOpts, streamInterruptOpts, streamPendingHandoffFeedback, opts.complianceTools, streamEndTurn),
                 ),
               );
               for (let i = 0; i < accToolCalls.length; i++) {
@@ -1317,12 +1378,16 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
             } else {
               for (const tc of accToolCalls) {
                 yield { type: 'tool_start', step: { index: steps.length, type: 'tool_call', content: tc.name, durationMs: 0 } };
-                const toolStep = await executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, streamToolRetryOpts, streamInterruptOpts, streamPendingHandoffFeedback, opts.complianceTools);
+                const toolStep = await executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, streamToolRetryOpts, streamInterruptOpts, streamPendingHandoffFeedback, opts.complianceTools, streamEndTurn);
                 steps.push(toolStep);
                 toolCallCount++;
                 messages.push({ role: 'tool', content: quarantine.content(toolStep), toolCallId: tc.id });
                 yield { type: 'tool_end', step: toolStep };
               }
+            }
+            if (streamEndTurn.first) {
+              yield { type: 'done', result: buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'needs_approval', { endTurn: streamEndTurn.first }, messages) };
+              return;
             }
             continue;
           }
@@ -1380,6 +1445,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
               steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime,
               streamGuardrailDenied ? 'guardrail_denied' : 'completed',
               streamStructuredOutputParsed !== undefined ? { structuredOutput: streamStructuredOutputParsed } : undefined,
+              [...messages, { role: 'assistant', content: streamFinalContent }],
             ),
           };
           return;
@@ -1391,6 +1457,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
           'agents.model.generate',
           { agent: config.name, stepIndex: stepIdx, mode: 'stream-fallback' },
           () => model.generate(ctx, {
+            ...opts.modelOptions,
             messages: streamGenerateMessages,
             tools: toolDefs.length > 0 ? toolDefs : undefined,
             toolChoice: toolDefs.length > 0 ? 'auto' : undefined,
@@ -1411,7 +1478,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
             }
             const toolResults = await Promise.all(
               response.toolCalls.map((tc) =>
-                executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, streamToolRetryOpts, streamInterruptOpts, streamPendingHandoffFeedback),
+                executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, streamToolRetryOpts, streamInterruptOpts, streamPendingHandoffFeedback, undefined, streamEndTurn),
               ),
             );
             for (let i = 0; i < response.toolCalls.length; i++) {
@@ -1423,12 +1490,16 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
           } else {
             for (const tc of response.toolCalls) {
               yield { type: 'tool_start', step: { index: steps.length, type: 'tool_call', content: tc.name, durationMs: 0 } };
-              const toolStep = await executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, streamToolRetryOpts, streamInterruptOpts, streamPendingHandoffFeedback);
+              const toolStep = await executeToolCall(ctx, tc, toolReg, policy, eventBus, config.name, stepIdx, stepStart, streamToolRetryOpts, streamInterruptOpts, streamPendingHandoffFeedback, undefined, streamEndTurn);
               steps.push(toolStep);
               toolCallCount++;
               messages.push({ role: 'tool', content: quarantine.content(toolStep), toolCallId: tc.id });
               yield { type: 'tool_end', step: toolStep };
             }
+          }
+          if (streamEndTurn.first) {
+            yield { type: 'done', result: buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'needs_approval', { endTurn: streamEndTurn.first }, messages) };
+            return;
           }
           continue;
         }
@@ -1486,6 +1557,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
             steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime,
             streamGuardrailDenied ? 'guardrail_denied' : 'completed',
             streamStructuredOutputParsed !== undefined ? { structuredOutput: streamStructuredOutputParsed } : undefined,
+            [...messages, { role: 'assistant', content: fallbackTerminal.result.finalContent }],
           ),
         };
         return;
@@ -1494,7 +1566,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
       // Reached max steps
       yield {
         type: 'done',
-        result: buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'failed'),
+        result: buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'failed', undefined, messages),
       };
       } catch (err) {
         // P3-2: HandoffSignal — execute target agent and yield its result.
@@ -1691,6 +1763,7 @@ async function executeToolCall(
   interruptOpts?: InterruptCallOpts,
   pendingFeedback?: string[],
   complianceOpts?: ToolCallingAgentOptions['complianceTools'],
+  endTurnSink?: EndTurnSink,
 ): Promise<AgentStep> {
   const tool = toolReg.get(tc.name);
   const toolName = tc.name;
@@ -1810,11 +1883,13 @@ async function executeToolCall(
 
     // P3-1: HITL interrupt check — fires when:
     //   a) onInterrupt is configured AND
-    //   b) either requireAll is true (every tool) OR the tool schema has requireApproval
+    //   b) either requireAll is true (every tool) OR the tool schema has requiresApproval
+    //      (what defineTool / weaveTool set; the legacy `requireApproval` spelling is honoured too)
     // The check happens after guardrails (automated policy) and before execution.
     const toolRequiresApproval =
       interruptOpts &&
       (interruptOpts.requireAll ||
+        tool.schema.requiresApproval === true ||
         (tool.schema as { requireApproval?: boolean }).requireApproval === true);
 
     if (toolRequiresApproval && interruptOpts) {
@@ -1899,6 +1974,8 @@ async function executeToolCall(
           lastErr = err;
           // P3-2: HandoffSignal must always propagate — never retry or swallow it.
           if (err instanceof HandoffSignal) throw err;
+          // An EndTurnSignal is a decision, not a failure: never retried.
+          if (err instanceof EndTurnSignal) throw err;
           // Only retry on transient errors; propagate non-transient immediately.
           if (!isTransientError(err)) throw err;
         }
@@ -1918,8 +1995,14 @@ async function executeToolCall(
     } catch (err) {
       // P3-2: HandoffSignal must propagate to the agent loop — never swallow it.
       if (err instanceof HandoffSignal) throw err;
-      resultContent = `Tool error: ${err instanceof Error ? err.message : String(err)}`;
-      void weaveAudit(ctx, { action: 'agent.tool.invoke', outcome: 'failure', resource: toolName, details: { agent: agentName, error: err instanceof Error ? err.message : String(err) } });
+      if (err instanceof EndTurnSignal) {
+        resultContent = err.toolResult;
+        if (endTurnSink && !endTurnSink.first) endTurnSink.first = { toolName, toolCallId: tc.id, payload: err.payload };
+        void weaveAudit(ctx, { action: 'agent.tool.end_turn', outcome: 'success', resource: toolName, details: { agent: agentName } });
+      } else {
+        resultContent = `Tool error: ${err instanceof Error ? err.message : String(err)}`;
+        void weaveAudit(ctx, { action: 'agent.tool.invoke', outcome: 'failure', resource: toolName, details: { agent: agentName, error: err instanceof Error ? err.message : String(err) } });
+      }
     }
   }
 
@@ -1969,11 +2052,14 @@ function buildResult(
   startTime: number,
   status: AgentResult['status'],
   metadata?: Record<string, unknown>,
+  messages?: readonly Message[],
 ): AgentResult {
   const lastResponse = [...steps].reverse().find((s) => s.type === 'response');
   return {
     output: lastResponse?.content ?? '',
-    messages: [],
+    // The run's conversation (system prompt first, when there is one), ending with the final reply
+    // on a completed run, so a caller can store it and continue later.
+    messages: messages ? messages.map((m) => ({ ...m })) : [],
     steps,
     usage: buildUsage(steps, promptTokens, completionTokens, toolCallCount, startTime),
     status,
