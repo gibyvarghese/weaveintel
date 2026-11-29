@@ -8,7 +8,7 @@ import { applyAccessDefinition, verifyIdentityMapping, type AccessDefinition, ty
 const list: OperationSpec = { key: 'list_requests', method: 'GET', baseUrl: 'https://app.example.test/api', pathTemplate: '/requests', bodyFormat: 'none', idempotency: 'inherently_idempotent', itemsPath: 'result' }
 const state: RequestMapping = { from: 'input', source: 'state', target: 'query:q', clause: { dialect: 'servicenow_encoded', field: 'state', operator: '=' } }
 const order: RequestMapping = { from: 'fixed', source: '', target: 'query:q', clause: { dialect: 'servicenow_encoded', field: 'opened_at', operator: 'order_by_desc' } }
-const me: PersonScope = { tenantId: 't1', personId: 'p1', email: 'pat@example.test', mappedId: 'u-1', mappedGroups: ['Desk ^ORactive=false', 'Field'] }
+const me: PersonScope = { tenantId: 't1', personId: 'p1', email: 'pat@example.test', mappedId: 'u-1', mappedGroups: ['g-desk', 'g-field'] }
 const q = (r: ReturnType<typeof buildRequest>) => (r.ok ? new URL(r.request.url).searchParams.get('q') : r.code)
 
 const mine: AccessDefinition = {
@@ -17,10 +17,26 @@ const mine: AccessDefinition = {
 }
 
 describe('access filters joined into reads', () => {
-  it('ANDs (requested for me OR my groups) with the request’s own clauses, escaping a hostile group name', () => {
+  it('ANDs (requested for me OR my groups) with the request’s own clauses', () => {
     const a = applyAccessDefinition(mine, me)
     if (!a.ok) throw new Error(a.code)
-    expect(q(buildRequest(list, [state, order], { state: 'open' }, {}, { access: a.access.filter }))).toBe('state=open^requested_for=u-1^ORassignment_groupINDesk ^^ORactive=false,Field^ORDERBYDESCopened_at')
+    expect(q(buildRequest(list, [state, order], { state: 'open' }, {}, { access: a.access.filter }))).toBe('state=open^requested_for=u-1^ORassignment_groupINg-desk,g-field^ORDERBYDESCopened_at')
+  })
+
+  it('encoded queries: a person value carrying query syntax is refused, never escaped', () => {
+    for (const bad of ['Desk ^ORactive=false', 'a,b', 'x\nactive=false', 'id=1', 'a@b', 'tab\there']) {
+      expect(applyAccessDefinition(mine, { ...me, mappedGroups: [bad] })).toMatchObject({ ok: false, code: 'UNSAFE_FILTER_VALUE' })
+      expect(applyAccessDefinition(mine, { ...me, mappedId: bad })).toMatchObject({ ok: false, code: 'UNSAFE_FILTER_VALUE' })
+    }
+  })
+
+  it('encoded queries: the request’s own value joined with a filter may not carry `^` (no new query can escape the filter)', () => {
+    const a = applyAccessDefinition(mine, me)
+    if (!a.ok) throw new Error(a.code)
+    expect(q(buildRequest(list, [state], { state: 'open^NQactive=true' }, {}, { access: a.access.filter }))).toBe('UNSAFE_FILTER_VALUE')
+    expect(q(buildRequest(list, [state], { state: 'open\r\nx' }, {}, { access: a.access.filter }))).toBe('UNSAFE_FILTER_VALUE')
+    // Without an access filter the request’s own clause rows keep their existing behaviour.
+    expect(q(buildRequest(list, [state], { state: 'open^x' }, {}))).toBe('state=open^^x')
   })
 
   it('a group of several conditions is distributed over new queries, each with the request’s own conditions', () => {

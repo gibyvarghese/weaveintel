@@ -59,6 +59,11 @@ export interface AccessDefinition {
 export interface FilterLanguage {
   readonly name: string
   clause(field: string, operator: string, value: unknown): { readonly ok: true; readonly text: string } | ConnectRefusal
+  /**
+   * Whether a value of the request's OWN clause rows may be joined with an access filter in this language. A language
+   * whose escaping can't be relied on refuses values that carry its syntax instead of escaping them.
+   */
+  acceptsOwnValue?(value: unknown): boolean
   /** `own` AND (any of `anyOf`, each an AND of conditions), then the orderings. `anyOf` is never empty. */
   combine(own: readonly string[], anyOf: readonly (readonly string[])[], orders: readonly string[]): string
 }
@@ -84,17 +89,30 @@ export interface AppliedAccess {
   readonly results?: BoundResultCheck | undefined
 }
 
+/**
+ * The encoded-query dialect separates conditions with `^` and has no escape the library relies on, so values that
+ * carry its syntax are REFUSED rather than escaped: a person's value (an opaque id or group id) may not hold `^`, `,`,
+ * `@`, `=` or a control character; the request's own values joined with a filter may not hold `^` or a control
+ * character (commas in list values are refused by the clause writer).
+ */
+const ENCODED_PERSON_UNSAFE = /[\^,@=\x00-\x1f\x7f]/
+const ENCODED_OWN_UNSAFE = /[\^\x00-\x1f\x7f]/
+const scalars = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v])
+const unsafeIn = (v: unknown, re: RegExp): boolean => scalars(v).some((x) => typeof x === 'string' && re.test(x))
+
 const wrap = (parts: readonly string[], joiner: string): string => (parts.length === 1 ? parts[0]! : `(${parts.join(joiner)})`)
 
 function dialectLanguage(dialect: QueryDialect): FilterLanguage {
   return {
     name: dialect,
     clause(field, operator, value) {
+      if (dialect === 'servicenow_encoded' && unsafeIn(value, ENCODED_PERSON_UNSAFE)) return refusal('UNSAFE_FILTER_VALUE', 'A value for your access filter contains query characters, so nothing was sent.')
       const w = writeClause({ dialect, field, operator }, value)
       if (!w.ok) return w
       if (w.order === true) return refusal('BAD_ACCESS_DEFINITION', 'An access filter can’t be an ordering.')
       return { ok: true, text: w.text }
     },
+    ...(dialect === 'servicenow_encoded' ? { acceptsOwnValue: (value: unknown) => !unsafeIn(value, ENCODED_OWN_UNSAFE) } : {}),
     combine(own, anyOf, orders) {
       switch (dialect) {
         case 'servicenow_encoded': {
@@ -193,7 +211,7 @@ export function applyAccessDefinition(def: AccessDefinition, scope: PersonScope,
         const v = resolveValue(c.value, scope)
         if (!v.ok) { possible = false; break }
         const w = language.clause(c.field, c.operator, v.value)
-        if (!w.ok) return w.code === 'BAD_INPUT' ? NO_ACCESS() : w
+        if (!w.ok) return w
         texts.push(w.text)
       }
       if (possible) anyOf.push(texts)

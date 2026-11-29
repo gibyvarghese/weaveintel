@@ -76,7 +76,7 @@ async function main(): Promise<void> {
   const base = { connectionId: 'desk', toolGroup: 'requests', ports, send, cache }
 
   // 1. Alice connected her account: the call runs as her.
-  const alice = await resolveCallIdentity({ ...base, ways, operation: 'write', person: { tenantId: 't1', personId: 'alice' } })
+  const alice = await resolveCallIdentity({ ...base, ways, spec: submitRequest, person: { tenantId: 't1', personId: 'alice' } })
   assert.ok(alice.ok)
   assert.deepEqual(alice.ranAs, { way: 'person_sign_in', tenantId: 't1', personId: 'alice' })
 
@@ -89,7 +89,7 @@ async function main(): Promise<void> {
   const verified = verifyIdentityMapping({ claims: { email: 'bob@example.test', email_verified: true }, candidates: [{ id: 'u-bob', email: 'Bob@example.test' }], rule: { by: 'email' }, privilegedRoles: ['admin'] })
   assert.ok(verified.ok)
   mappings.set('bob', verified.mapping)
-  const bobAgain = await resolveCallIdentity({ ...base, ways, operation: 'write', person: { tenantId: 't1', personId: 'bob' } })
+  const bobAgain = await resolveCallIdentity({ ...base, ways, spec: submitRequest, person: { tenantId: 't1', personId: 'bob' } })
   assert.ok(bobAgain.ok)
   assert.deepEqual(bobAgain.ranAs, { way: 'impersonation', tenantId: 't1', personId: 'bob', remoteUser: 'u-bob', viaAccount: 'trusted integration account' })
   const bobScope: PersonScope = { tenantId: 't1', personId: 'bob', mappedId: 'u-bob' }

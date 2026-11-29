@@ -19,7 +19,7 @@ import type { TokenCache } from '../credentials/token-cache.js'
 import { applyAccessDefinition, type AccessDefinition, type FilterLanguage } from '../runner/access.js'
 import { getAt } from '../runner/paths.js'
 import { runOperation, type RunInput, type RunResult } from '../runner/run.js'
-import type { PersonScope } from '../runner/spec.js'
+import { operationKind, type OperationSpec, type PersonScope } from '../runner/spec.js'
 import type { CallWay, ConnectRefusal, Json, RanAs, Send, WireRequest } from '../types.js'
 import { CALL_WAYS, refusal } from '../types.js'
 import type { IdentityMapping, IdentityMappingPort } from './mapping.js'
@@ -75,8 +75,16 @@ export interface ResolveCallIdentityInput {
   readonly connectionId: string
   readonly ways: readonly ConnectionWay[]
   readonly toolGroup: string
-  /** A write is anything with a side effect. */
-  readonly operation: 'read' | 'write'
+  /**
+   * The operation the call will run: read or write is taken from its declared `effect` (a POST search can be a read),
+   * else any method but GET is a write. Prefer this to `operation`; `runOperationAs` checks the same way.
+   */
+  readonly spec?: Pick<OperationSpec, 'method' | 'effect'> | undefined
+  /**
+   * Read or write, when no `spec` is given. When both are given and disagree, `write` wins; when neither is, the call
+   * is a write (fail closed).
+   */
+  readonly operation?: 'read' | 'write' | undefined
   /** From the caller's session (the dispatch envelope's actor), never from model input. */
   readonly person: { readonly tenantId: string; readonly personId: string }
   /** The tool's access definition, when it has one (the shared account needs one). */
@@ -106,6 +114,8 @@ export interface CallIdentity {
   readonly credential?: ((request: WireRequest) => Promise<ApplyResult>) | undefined
   readonly remoteUser?: { readonly id: string; readonly login?: string | undefined } | undefined
   readonly tried: readonly WayTried[]
+  /** What the way was chosen for. `runOperationAs` refuses to run a write under a way chosen for a read. */
+  readonly operation: 'read' | 'write'
 }
 
 /** No way works for this person, and why. `needs_connect` means show "Connect your account" (or sign in again). */
@@ -166,6 +176,13 @@ function fillJson(v: Json, m: IdentityMapping): Json {
   return v
 }
 
+/** Read or write for a resolve: the spec's declared effect, else the given operation; `write` when unsure. */
+function callKind(input: Pick<ResolveCallIdentityInput, 'spec' | 'operation'>): 'read' | 'write' {
+  const fromSpec = input.spec === undefined ? undefined : operationKind(input.spec)
+  if (fromSpec === 'write' || input.operation === 'write') return 'write'
+  return fromSpec === 'read' || input.operation === 'read' ? 'read' : 'write'
+}
+
 const SAFE_HEADER_VALUE = /^[\x20-\x7E]*$/
 
 /**
@@ -177,6 +194,7 @@ export async function resolveCallIdentity(input: ResolveCallIdentityInput): Prom
   const { person, connectionId, toolGroup, ports } = input
   const now = input.now ?? (() => new Date())
   const tried: WayTried[] = []
+  const operation = callKind(input)
   let worst: { kind: CallIdentityRefusalKind; reason: string } | undefined
   const note = (way: CallWay, kind: CallIdentityRefusalKind, reason: string): void => {
     tried.push({ way, reason })
@@ -213,7 +231,7 @@ export async function resolveCallIdentity(input: ResolveCallIdentityInput): Prom
         }
         const p = onCall()
         return {
-          ok: true, way: w.way, tried,
+          ok: true, way: w.way, tried, operation,
           ranAs: { way: w.way, tenantId: person.tenantId, personId: person.personId },
           credential: (request) => applyCredential(request, material, { ...ctx, cacheKey: '', person: p }),
         }
@@ -236,7 +254,7 @@ export async function resolveCallIdentity(input: ResolveCallIdentityInput): Prom
           const p = onCall(subject)
           const probe = await obtainPersonToken(material.kind, material, p, ctx)
           if (!probe.ok) { personWayFailed = true; note(w.way, 'no_way', 'sign_in_failed'); continue }
-          return { ok: true, way: w.way, tried, ranAs, remoteUser, credential: (request) => applyCredential(request, material, { ...ctx, cacheKey: '', person: p }) }
+          return { ok: true, way: w.way, tried, operation, ranAs, remoteUser, credential: (request) => applyCredential(request, material, { ...ctx, cacheKey: '', person: p }) }
         }
         if (isPersonKind(material.kind)) { personWayFailed = true; note(w.way, 'no_way', 'wrong_kind'); continue }
         const base = (request: WireRequest): Promise<ApplyResult> => applyCredential(request, material, { ...ctx, cacheKey: accountKey(w.credentialRef!) })
@@ -245,7 +263,7 @@ export async function resolveCallIdentity(input: ResolveCallIdentityInput): Prom
           if (!SAFE_HEADER_VALUE.test(value)) { personWayFailed = true; note(w.way, 'no_mapping', 'unusable_mapping'); continue }
           const header = recipe.header.toLowerCase()
           return {
-            ok: true, way: w.way, tried, ranAs, remoteUser,
+            ok: true, way: w.way, tried, operation, ranAs, remoteUser,
             credential: async (request) => {
               const r = await base(request)
               return r.ok ? { ok: true, request: { ...r.request, headers: { ...r.request.headers, [header]: value } } } : r
@@ -269,7 +287,7 @@ export async function resolveCallIdentity(input: ResolveCallIdentityInput): Prom
         if ((await session()) === undefined) { personWayFailed = true; note(w.way, 'no_way', 'sign_in_failed'); continue }
         const header = recipe.header.toLowerCase()
         return {
-          ok: true, way: w.way, tried, ranAs, remoteUser,
+          ok: true, way: w.way, tried, operation, ranAs, remoteUser,
           credential: async (request) => {
             const t = await session()
             if (t === undefined) return refusal('KEY_REJECTED', 'A session as you could not be opened, so nothing was sent.')
@@ -280,19 +298,19 @@ export async function resolveCallIdentity(input: ResolveCallIdentityInput): Prom
       case 'shared_filtered': {
         if (personWayFailed) { tried.push({ way: w.way, reason: 'no_fallback_from_person' }); continue }
         if (!(w.toolGroups ?? []).includes(toolGroup)) { note(w.way, 'not_allowed_under_shared', 'group_not_listed'); continue }
-        if (input.operation === 'write' && !(w.writesAcceptedFor ?? []).includes(toolGroup)) { note(w.way, 'not_allowed_under_shared', 'write_not_accepted'); continue }
+        if (operation === 'write' && !(w.writesAcceptedFor ?? []).includes(toolGroup)) { note(w.way, 'not_allowed_under_shared', 'write_not_accepted'); continue }
         if (input.accessDefinition === undefined) { note(w.way, 'not_allowed_under_shared', 'no_access_definition'); continue }
         const material = await open(w.credentialRef)
         if (material === undefined) { note(w.way, 'no_way', 'no_credential'); continue }
         if (isPersonKind(material.kind)) { note(w.way, 'no_way', 'wrong_kind'); continue }
         return {
-          ok: true, way: w.way, tried,
+          ok: true, way: w.way, tried, operation,
           ranAs: { way: w.way, tenantId: person.tenantId, personId: person.personId, ...(via === undefined ? {} : { viaAccount: via }) },
           credential: (request) => applyCredential(request, material, { ...ctx, cacheKey: accountKey(w.credentialRef!) }),
         }
       }
       case 'browser_as_person':
-        return { ok: true, way: w.way, tried, ranAs: { way: w.way, tenantId: person.tenantId, personId: person.personId } }
+        return { ok: true, way: w.way, tried, operation, ranAs: { way: w.way, tenantId: person.tenantId, personId: person.personId } }
     }
   }
   const final = worst ?? { kind: 'no_way' as const, reason: 'no_way' }
@@ -316,11 +334,12 @@ export async function runOperationAs(
   const refused = (r: ConnectRefusal): RunResult => ({ outcome: 'refused', code: r.code, status: 0, output: {}, sentence: r.sentence, detail: '', pages: 0, truncated: false, sent: false, safeToRepeat: true, callRefs: [], ranAs: identity.ranAs })
   if (options.person.personId !== identity.ranAs.personId || options.person.tenantId !== identity.ranAs.tenantId) return refused(refusal('WRONG_PERSON', 'This call was set up for someone else, so nothing was sent.'))
   if (identity.credential === undefined) return refused(refusal('NOT_AN_API_WAY', 'This runs in the browser as you, not as a call.'))
+  const isWrite = operationKind(run.spec) === 'write'
+  if (isWrite && identity.operation !== 'write') return refused(refusal('RESOLVED_FOR_READ', 'This makes a change, but the way to reach the application was chosen for reading, so nothing was sent.'))
   let access: RunInput['access']
   if (identity.way === 'shared_filtered') {
     const def = options.accessDefinition
     if (def === undefined) return refused(refusal('NO_ACCESS_DEFINITION', 'This can’t run under the connection’s own account without an access definition, so nothing was sent.'))
-    const isWrite = run.spec.method !== 'GET'
     if (isWrite && (def.submit ?? []).length === 0) return refused(refusal('NO_ACCESS_DEFINITION', 'This change can’t be made under the connection’s own account without saying who it is for, so nothing was sent.'))
     if (!isWrite && def.read === undefined && def.results === undefined) return refused(refusal('NO_ACCESS_DEFINITION', 'This can’t be read under the connection’s own account without a filter for you, so nothing was sent.'))
     const applied = applyAccessDefinition(def, options.person, { languages: options.languages })

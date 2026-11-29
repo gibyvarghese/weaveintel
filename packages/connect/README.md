@@ -29,7 +29,7 @@ A connection lists, **in order, as rows**, the ways it can call (`ConnectionWay`
 | `shared_filtered` | Any non-person kind | The connection's own account; **code** narrows every call with the tool's `AccessDefinition` |
 | `browser_as_person` | None here | The person, signed in to a sandboxed browser (driven by `@weaveintel/tools-browser`) |
 
-`resolveCallIdentity({ connectionId, ways, toolGroup, operation, person, accessDefinition, ports, send, cache })` picks
+`resolveCallIdentity({ connectionId, ways, toolGroup, spec, person, accessDefinition, ports, send, cache })` picks
 the first way that works for this person and returns `{ way, credential, ranAs }`, or a typed refusal:
 `needs_connect` (show "Connect your account" or "sign in again"), `no_mapping`, `not_allowed_under_shared`, `no_way`.
 
@@ -42,6 +42,12 @@ The rules are code, not configuration:
   in `writesAcceptedFor` (an administrator accepted the risk once, at setup).
 - Impersonation needs a verified `IdentityMapping` (see `verifyIdentityMapping`: a verified email or another
   identity-provider claim, exactly one active match) and never acts as a `privileged` remote user.
+- Read or write comes from the operation's declared `effect` (`reads` / `writes` / `sends`; a search sent as POST is
+  a read); with none declared, any method but GET is a write. The resolver and `runOperationAs` use the same rule
+  (`operationKind`), and a write never runs under a way chosen for a read.
+- In the encoded-query dialect, values are refused rather than escaped: a person's filter value may not hold `^`,
+  `,`, `@`, `=` or a control character, and the request's own values joined with a filter may not hold `^` or a
+  control character (`UNSAFE_FILTER_VALUE`). Mapped ids and group ids are opaque ids, so this costs nothing.
 - Per-person tokens are cached per tenant, connection, person and audience; no token is ever in a refusal, a result,
   a URL or `ranAs`.
 

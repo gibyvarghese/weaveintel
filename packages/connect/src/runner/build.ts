@@ -109,6 +109,10 @@ export function buildRequest(spec: OperationSpec, rows: readonly RequestMapping[
         if (row.required === true) return refusal('BAD_INPUT', `The ${words(row.source)} is needed.`)
         continue
       }
+      const acc = options.access
+      if (!noValue && acc !== undefined && row.target === acc.target && acc.language.acceptsOwnValue !== undefined && !acc.language.acceptsOwnValue(v)) {
+        return refusal('UNSAFE_FILTER_VALUE', `The ${words(row.source)} contains query characters that can’t be searched for here, so nothing was sent.`)
+      }
       const w = writeClause(row.clause, v)
       if (!w.ok) return w
       const into = clauses.get(row.target) ?? { dialect: row.clause.dialect, clauses: [], orders: [] }

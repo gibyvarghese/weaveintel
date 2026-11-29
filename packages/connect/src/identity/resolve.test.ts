@@ -103,6 +103,18 @@ describe('resolveCallIdentity', () => {
     expect(ok.ok && ok.ranAs).toEqual({ way: 'shared_filtered', tenantId: 't1', personId: 'p1', viaAccount: 'shared account' })
   })
 
+  it('read or write comes from the operation’s declared effect (a POST search is a read); undeclared non-GET is a write', async () => {
+    const w = world()
+    const shared = [ways.shared(['requests'])]
+    const search = { method: 'POST' as const, effect: 'reads' as const }
+    expect((await resolve(w, { ways: shared, spec: search, accessDefinition: access })).ok).toBe(true)
+    expect(await resolve(w, { ways: shared, spec: { method: 'POST' }, accessDefinition: access })).toMatchObject({ ok: false, reason: 'write_not_accepted' })
+    expect(await resolve(w, { ways: shared, spec: { method: 'GET', effect: 'sends' }, accessDefinition: access })).toMatchObject({ ok: false, reason: 'write_not_accepted' })
+    // Disagreement or nothing said: write (fail closed).
+    expect(await resolve(w, { ways: shared, spec: search, operation: 'write', accessDefinition: access })).toMatchObject({ ok: false, reason: 'write_not_accepted' })
+    expect(await resolve(w, { ways: shared, operation: undefined, accessDefinition: access })).toMatchObject({ ok: false, reason: 'write_not_accepted' })
+  })
+
   it('a tenant that wants a group under the shared account lists that way first', async () => {
     const r = await resolve(world(), { ways: [ways.shared(['knowledge']), ways.person], toolGroup: 'knowledge', accessDefinition: access })
     expect(r.ok && r.way).toBe('shared_filtered')
@@ -150,6 +162,22 @@ describe('runOperationAs', () => {
     expect(JSON.parse(w.sent[0]!.body ?? '')).toEqual({ short_description: 'New laptop', requested_for: 'u-p1', urgency: '1' })
     expect(result.ranAs).toEqual({ way: 'shared_filtered', tenantId: 't1', personId: 'p1', viaAccount: 'shared account' })
     expect(JSON.stringify(result)).not.toContain('shared-password-123')
+  })
+
+  it('runOperationAs agrees with the resolver: a write never runs under a way chosen for a read; a declared POST search does', async () => {
+    const w = world()
+    const id = await resolve(w, { ways: [ways.shared(['requests'])], spec: { method: 'POST', effect: 'reads' }, accessDefinition: access })
+    if (!id.ok) throw new Error('expected a way')
+    expect(id.operation).toBe('read')
+    const q: RequestMapping[] = [{ from: 'input', source: 'state', target: 'body:q', clause: { dialect: 'servicenow_encoded', field: 'state', operator: '=' } }]
+    const search: OperationSpec = { key: 'search', method: 'POST', effect: 'reads', baseUrl: 'https://app.example.test/api', pathTemplate: '/search', bodyFormat: 'json', idempotency: 'inherently_idempotent' }
+    const searchAccess: AccessDefinition = { key: 'search', read: { target: 'body:q', language: 'servicenow_encoded', anyOf: [[{ field: 'requested_for', operator: '=', value: '{mappedId}' }]] } }
+    const run = { spec: search, request: q, response: [], outputs: [], input: { state: 'open' }, settings: {}, send: w.send, label: 'Search' }
+    const ran = await runOperationAs(run, id, { person: me, accessDefinition: searchAccess })
+    expect(ran.outcome).toBe('ok')
+    expect(JSON.parse(w.sent.at(-1)!.body ?? '')).toEqual({ q: 'state=open^requested_for=u-p1' })
+    expect(await runOperationAs({ ...run, spec: { ...search, effect: undefined } }, id, { person: me, accessDefinition: searchAccess })).toMatchObject({ outcome: 'refused', code: 'RESOLVED_FOR_READ' })
+    expect(await runOperationAs({ ...run, spec: { ...search, effect: 'writes' } }, id, { person: me, accessDefinition: searchAccess })).toMatchObject({ outcome: 'refused', code: 'RESOLVED_FOR_READ' })
   })
 
   it('refuses the shared account without an access definition, and a person other than the one resolved', async () => {

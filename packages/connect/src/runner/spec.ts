@@ -119,6 +119,26 @@ export interface OperationSpec {
   readonly itemsPath?: string | undefined
   readonly paging?: PagingSpec | undefined
   readonly outcomes?: readonly OutcomeRule[] | undefined
+  /**
+   * What the operation does, declared by the pack: `reads` (no side effect, whatever the method: a search sent as
+   * POST), `writes` (changes a record), `sends` (a message or notification leaves). Absent: any method but GET is
+   * treated as a write (fail closed). See {@link operationKind}.
+   */
+  readonly effect?: OperationEffect | undefined
+}
+
+/** The declared effects of an operation (a closed list). */
+export const OPERATION_EFFECTS = ['reads', 'writes', 'sends'] as const
+/** One effect. */
+export type OperationEffect = (typeof OPERATION_EFFECTS)[number]
+
+/**
+ * Whether an operation is a read or a write, for whose-identity rules: its declared effect when present (`sends`
+ * counts as a write), else GET is a read and every other method a write.
+ */
+export function operationKind(spec: Pick<OperationSpec, 'method' | 'effect'>): 'read' | 'write' {
+  if (spec.effect !== undefined) return spec.effect === 'reads' ? 'read' : 'write'
+  return spec.method === 'GET' ? 'read' : 'write'
 }
 
 /**

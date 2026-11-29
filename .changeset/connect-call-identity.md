@@ -20,3 +20,7 @@ Whose identity a call to another application runs under.
   template ANDed into the request's own query clauses with the language's escaping, result checks with no count, and
   code-set submit values. A mapping source `person` (`PersonScope`) written after every other row. `RunInput.person`,
   `RunInput.access`, `RunInput.ranAs`; `RunResult.ranAs`. Types `RanAs`, `CallWay`, `CALL_WAYS`.
+- `OperationSpec.effect` (`reads` | `writes` | `sends`, `OPERATION_EFFECTS`) and `operationKind`: read or write from
+  the declared effect, else non-GET is a write; the resolver (`spec`) and `runOperationAs` agree, and a write never
+  runs under a way chosen for a read (`RESOLVED_FOR_READ`).
+- Encoded-query access filters refuse values carrying query syntax (`UNSAFE_FILTER_VALUE`) instead of escaping them.
