@@ -37,9 +37,14 @@ function hostTools() {
     async execute(args, ctx) { seenCtx.push(ctx); return `found: ${args.q}`; },
   }));
   reg.register(weaveTool<{ q: string }>({
-    name: 'search', description: 'Search.',
+    name: 'search', description: 'Search.', riskLevel: 'read-only',
     parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
     async execute(args) { return `results for ${args.q}`; },
+  }));
+  reg.register(weaveTool<{ q: string }>({
+    name: 'scan', description: 'Unmarked: no riskLevel.',
+    parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
+    async execute() { writes.push('scan'); return 'scanned'; },
   }));
   reg.register(weaveTool<{ title: string }>({
     name: 'create_ticket', description: 'Create a ticket.', riskLevel: 'write',
@@ -105,6 +110,28 @@ describe('weaveSubagentTool', () => {
     // The tool's own schema names only the read tools.
     expect(tool.schema.description).toMatch(/lookup, search/);
     expect(tool.schema.description).not.toMatch(/create_ticket/);
+  });
+
+  it('fails closed on a tool with no riskLevel, names it in the note, and lets the host opt back in', async () => {
+    const offered: string[][] = [];
+    const modelFor = () => fnModel('m', (req) => { offered.push((req.tools ?? []).map((t) => t.name).sort()); return { text: 'ok' }; });
+    const closed = build({ modelFor });
+    expect(closed.schema.description).not.toMatch(/scan/);
+    const res = await closed.runBriefs(makeCtx(), [brief('all'), brief('asks for scan', { tools: ['scan', 'lookup'] })]);
+    if (res.kind !== 'ran') throw new Error('expected ran');
+    for (const list of offered) expect(list).not.toContain('scan');
+    expect(res.results[0]!.note).toMatch(/not marked read-only: scan/);
+    expect(res.results[1]!.note).toMatch(/not marked read-only: scan/);
+    expect(res.results[1]!.tools).toEqual(['lookup']);
+
+    offered.length = 0;
+    const open = build({ modelFor, treatUnmarkedAsReadOnly: true });
+    const res2 = await open.runBriefs(makeCtx(), [brief('all')]);
+    if (res2.kind !== 'ran') throw new Error('expected ran');
+    expect(offered[0]).toContain('scan');
+    expect(offered[0]).not.toContain('create_ticket');
+    expect(offered[0]).not.toContain('needs_ok');
+    expect(res2.results[0]!.note).toBeUndefined();
   });
 
   it('honours the host allow list', async () => {
