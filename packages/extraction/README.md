@@ -118,3 +118,64 @@ serves the file itself (most serve a web page, which is refused with an explanat
 file in Files or Finder and uploads it.
 
 The base URLs are configurable (national clouds, tests); the tests run every adapter against localhost stand-ins.
+
+## Resolving values
+
+An agent that fills in a form for a person must never write an id, a moment or a choice it made up. The `resolve`
+module turns the person's words into an exact value with measured confidence, or a short list for the person to pick
+from, or nothing. Every resolver answers a `Resolution`:
+
+- `{ kind: 'exact', value, label, how }` — one value, the words to say back ("Sun 29 Nov, 10:00 am"), how it matched;
+- `{ kind: 'candidates', candidates: [{ value, label, why }], reason }` — ask the person; never pick silently;
+- `{ kind: 'none', reason }` — ask rather than guess.
+
+Confidence comes from counts and score gaps, never from what a model says about itself, and a value can only come
+from the clock and zone given, a row a port returned, or the list of choices given.
+
+```ts
+import { resolveDateTime, resolveRecord, resolveChoice, resolveValueTool } from '@weaveintel/extraction';
+
+// Dates and times: the model supplies its wall-clock reading; the words are checked against it, then it is
+// converted in the person's IANA zone (DST gaps and overlaps, Asia/Kolkata, Pacific/Chatham, ...).
+resolveDateTime({ phrase: 'today morning at 10', normalised: '2026-11-29T10:00', now: Date.now(), zone: 'Pacific/Auckland', kind: 'date_time' });
+// -> { kind: 'exact', value: '2026-11-28T21:00:00.000Z', label: 'Sun 29 Nov, 10:00 am', how: '... (Pacific/Auckland, UTC+13)' }
+resolveDateTime({ phrase: 'next Friday at 10am', normalised: '2026-12-04T10:00', now, zone, kind: 'date_time' });
+// -> candidates: Fri 4 Dec and Fri 11 Dec
+
+// Records: every port reads AS THE PERSON. The host binds them to its own reads and its vector index.
+await resolveRecord({
+  words: 'my laptop',
+  table: 'asset',
+  ports: {
+    exactLookup: (table, token) => rowsWithNumber(table, token),      // "INC0012345", an asset tag, a uuid
+    meaningSearch: (table, words, k) => vectorIndex.nearest(table, words, k), // optional; may throw (unavailable)
+    lexicalSearch: (table, words, k) => wordSearch(table, words, k),
+    belongsTo: (row, person) => isAssignedTo(row.id, person),           // for "my ..."
+  },
+  context: { person: userId },
+});
+
+// Choices of a field: value, label, synonym, then fuzzy (exact only when one is close).
+resolveChoice({ words: 'p1', options: [{ value: '1', label: 'Critical', synonyms: ['P1'] }, { value: '2', label: 'High' }] });
+
+// One tool for the model, dispatching by kind (date_time | date | record | person | group | choice).
+const tool = resolveValueTool({ now: Date.now, zoneOf: (ctx) => zoneFor(ctx), recordPortsFor: (ctx) => portsFor(ctx), onSeen: (v) => provenance.add(v) });
+```
+
+**Dates.** Exact formats (`now`, an ISO instant with an offset, `2026-11-30 14:00`, "in 2 hours") need no model.
+Otherwise the model's `normalised` wall clock is validated against the phrase's own numbers and day words. Candidates
+when the phrase is open (no hour, "this morning", "next Friday", "end of day", near midnight with no day named), when
+the clocks skip or repeat that time, or when the reading disagrees with the words; `none` outside `windowDays`, for an
+unknown zone, or when no time was said. Labels are written with Intl (`labels: { locale, hour12 }`, default `en-GB`,
+12-hour). Zone helpers: `isTimeZone`, `instantToWallClock`, `wallClockToInstants`, `readWallClock`,
+`zoneOffsetMinutes`, `zoneOffsetText`.
+
+**Records.** An id or number in the words short-circuits to `exactLookup` (only a row that carries it counts);
+otherwise meaning and word search are fused by reciprocal rank, and the top row is exact only when it leads by
+`minGap` and shares a word with what was said. With "my ...", the person's own rows decide: one is exact, two or more
+are candidates, none of theirs is never exact.
+
+**The tool** answers text the model reads ("Use <value> ... tell the person what you understood", "Ask the person to
+pick one of these", "Nothing exact ... do not guess") with the `Resolution` in `metadata.resolution`, and reports each
+exact value through `onSeen`. It carries no UI shape; the host renders candidates however it likes. Thresholds are
+`ResolveOptions` (defaults `RESOLVE_DEFAULTS`).
