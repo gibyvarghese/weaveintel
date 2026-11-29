@@ -41,6 +41,66 @@ import { translate } from '@weaveintel/tools/schema';
 Mix and match — importing `@weaveintel/tools/slack` and `@weaveintel/tools/marketdata` bundles exactly
 those two, nothing else.
 
+## Hundreds of tools: deferred tools and `find_tools`
+
+An agent allowed 400–800 tools (a whole connector pack) should not be handed every definition. Wrap the registry
+of **allowed** tools; past the direct limit (default 15) the model is offered only `find_tools({ query, limit? })`
+plus any tools you mark always-loaded. A search ranks the allowed tools — words over name, description and
+parameter names, fused by rank (RRF) with an optional injected `embed` — and **loads** the matches, so they appear
+in `list()` / `toDefinitions()` / `get()` for the next step. Only the allowed set is searched: a tool outside it can
+never be found, loaded or called. `find_tools` answers names with one-line descriptions.
+
+```ts
+import { createDeferredToolRegistry, FIND_TOOLS } from '@weaveintel/tools';
+
+const tools = createDeferredToolRegistry(allowedTools, {
+  directLimit: 15,                 // the default
+  alwaysLoaded: ['get_record'],    // offered even while the rest are deferred
+  embed,                           // optional: (texts) => Promise<number[][]>; words alone when absent or failing
+});
+tools.toDefinitions();             // [find_tools, get_record]
+await tools.find('close a support case');   // what find_tools does: ranks and loads
+tools.get('close_case');           // now defined
+```
+
+The allowed set is read once, when you wrap. A tool you `register()` on the wrapper is yours and always offered.
+The agent loop must rebuild the tool definitions it sends each step for found tools to be offered.
+
+## Record references: the provenance guard
+
+A model can be talked into acting on a record it never looked at — a guessed id, or one written inside untrusted
+text. Mark the inputs that hold record references with `x-reference` (or `referenceProperty`), then wrap the
+registry: before a tool with a side effect runs, every reference input (every item, for an array) must equal a
+value the run has **seen**. A refused call never reaches the tool; the model gets a recoverable message
+(`isError`, `metadata.code: 'VALUE_NOT_SEEN'`).
+
+```ts
+import { weaveTool } from '@weaveintel/core';
+import { createProvenanceGuardedRegistry, referenceProperty, provenanceProblem, type SeenValue } from '@weaveintel/tools';
+
+const closeCase = weaveTool({
+  name: 'close_case', riskLevel: 'write', description: 'Close a support case.',
+  parameters: { type: 'object', properties: { case_id: referenceProperty({ type: 'string' }, 'case') } },
+  execute: async (args) => '...',
+});
+
+const seen: SeenValue[] = [];               // also push values you resolved, and what the person typed
+const guarded = createProvenanceGuardedRegistry(registry, {
+  seen: () => seen,
+  onSeen: (values) => seen.push(...values), // what successful reads showed (ids, with labels and tables)
+});
+provenanceProblem(closeCase.schema, { case_id: 'C-42' }, seen);  // the pure check
+```
+
+The effect comes from core's `riskLevel`, which **you** set from your own catalogue, never from a remote hint:
+`'read-only'` reads (never checked; its result feeds `onSeen`), `'external-side-effect'` sends, and `'write'`,
+`'destructive'`, `'privileged'`, `'financial'` write. A tool with no `riskLevel` is checked like a write. Pass
+`effectOf` to answer from your own data instead. The wrapper reads its inner registry live, so it composes with
+`createDeferredToolRegistry` in either order: tools that `find_tools` loads are guarded too.
+
+Tool results are not fenced here: `@weaveintel/agents` already quarantines every tool result before it reaches the
+model.
+
 ## The subpaths
 
 | Import | What it is |

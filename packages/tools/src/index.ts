@@ -40,3 +40,37 @@ export {
   validateOutboundUrl,
   readResponseTextLimited,
 } from './net-guard.js';
+
+export {
+  type ToolEmbedFn,
+  type RankToolsOptions,
+  type DeferredToolRegistryOptions,
+  type DeferredToolRegistry,
+  FIND_TOOLS,
+  DEFAULT_DIRECT_TOOL_LIMIT,
+  toolSearchTokens,
+  fuseToolRankings,
+  rankTools,
+  createDeferredToolRegistry,
+} from './tool-search.js';
+
+export {
+  type ToolEffect,
+  type ReferenceField,
+  type SeenValue,
+  type SeenSet,
+  type ProvenanceProblem,
+  type ProvenanceCheckOptions,
+  type SeenValuesOptions,
+  type ProvenanceGuardOptions,
+  REFERENCE_KEYWORD,
+  VALUE_NOT_SEEN,
+  toolEffectOf,
+  riskLevelForEffect,
+  referenceProperty,
+  referenceFieldsOf,
+  provenanceProblem,
+  seenValuesOf,
+  createProvenanceGuardedTool,
+  createProvenanceGuardedRegistry,
+} from './provenance.js';

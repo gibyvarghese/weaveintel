@@ -42,6 +42,7 @@ understand what a single package does and how to configure it.
 | `sqlite-e2e.ts` | `@weaveintel/skills` + `@weaveintel/memory` | SQLite-backed skills + memory (custom adapter pattern) |
 | `skills-choose.ts` | `@weaveintel/skills` | `chooseSkill`: a chat message → skill / clarify / stay / none, one injected model call checked in code (invented ids refused, code-computed confidence, short-answer stay, safe fallback); router clarify/stay; `overlapProblems`; `runSkillChoosingCases` |
 | `connect-forms.ts` | `@weaveintel/connect` (`./forms`) | One form model for every application (ServiceNow, Jira, SharePoint mappings as data), rules, MCP elicitation, lookup resolution, time-zone conversion, confirm-then-submit |
+| `tools-search-provenance.ts` | `@weaveintel/tools` | Deferred tools behind `find_tools` (only allowed tools found, loaded for the next step); provenance guard refusing a write on an unseen `x-reference` id |
 | `tools-browser-steps.ts` | `@weaveintel/tools-browser` (`./steps`) | UI steps as data: fields by label, typeahead pick, choices, submit, expected record number; host allowlist, step limit, no credential typing |
 | `encryption.ts` | `@weaveintel/encryption` | LocalKmsProvider, key hierarchy, AEAD envelope, field-level encryption, blind index |
 | `connect-operations.ts` | `@weaveintel/connect` | A connector as rows: query clauses (ServiceNow/JQL/OData), ADF encoding, allow-listed body merge, multipart + file answers, 1-based paging, rate-limit headers, replayed |
