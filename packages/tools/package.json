@@ -1,7 +1,7 @@
 {
   "name": "@weaveintel/tools",
   "version": "0.2.3",
-  "description": "The weaveIntel tool library: a core tool registry + risk/policy/health machinery, plus ready-made integrations (Gmail, Slack, market data, …) behind tree-shakeable subpath imports.",
+  "description": "The weaveIntel tool library: a core tool registry + risk/policy/health machinery, plus ready-made integrations (Gmail, Slack, market data, \u2026) behind tree-shakeable subpath imports.",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -16,6 +16,11 @@
       "types": "./dist/schema/index.d.ts",
       "import": "./dist/schema/index.js",
       "default": "./dist/schema/index.js"
+    },
+    "./ui-safety": {
+      "types": "./dist/ui-safety/index.d.ts",
+      "import": "./dist/ui-safety/index.js",
+      "default": "./dist/ui-safety/index.js"
     },
     "./http": {
       "types": "./dist/http/index.d.ts",

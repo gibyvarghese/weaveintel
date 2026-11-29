@@ -105,6 +105,8 @@ const CAPTURE_SCRIPT = /* js */ `(() => {
 
   function getVal(el) {
     const tag = el.tagName;
+    // A password's value never reaches the snapshot (the model reads it): show only that something is there.
+    if (tag === 'INPUT' && (el.type || '').toLowerCase() === 'password') return el.value ? '********' : '';
     if (tag === 'INPUT' || tag === 'TEXTAREA') return el.value;
     if (tag === 'SELECT' && el.options[el.selectedIndex]) return el.options[el.selectedIndex].text;
     return undefined;

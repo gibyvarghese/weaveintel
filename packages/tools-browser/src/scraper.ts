@@ -37,8 +37,16 @@ function selectAll(html: string, selector: string): string[] {
   return results;
 }
 
-export async function scrape(url: string, config: ScraperConfig): Promise<ScrapedData> {
-  const result = await fetchPage({ url, timeout: 30_000 });
+/**
+ * Fetch `url` and pull the fields `config.selectors` names. `fetchHtml` replaces the page fetch (the browser tools pass
+ * one that keeps to the allowed hosts, redirects included).
+ */
+export async function scrape(
+  url: string,
+  config: ScraperConfig,
+  fetchHtml: (url: string) => Promise<{ url: string; html: string }> = (u) => fetchPage({ url: u, timeout: 30_000 }),
+): Promise<ScrapedData> {
+  const result = await fetchHtml(url);
   const data: Record<string, string | string[]> = {};
 
   for (const [key, selector] of Object.entries(config.selectors)) {

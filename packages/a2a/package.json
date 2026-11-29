@@ -24,7 +24,8 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@weaveintel/core": "^0.3.1"
+    "@weaveintel/core": "^0.3.1",
+    "@weaveintel/guardrails": "^0.2.2"
   },
   "devDependencies": {
     "@types/pg": "^8.11.0",

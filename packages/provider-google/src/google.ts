@@ -39,6 +39,9 @@ import {
   parseCandidate,
   parseUsage,
   mapFinishReason,
+  geminiReasoningParts,
+  geminiThinkingConfig,
+  GOOGLE_PROVIDER,
 } from './google-format.js';
 
 export type { GoogleProviderOptions } from './google-types.js';
@@ -69,7 +72,7 @@ export function weaveGoogleModel(
     async generate(ctx: ExecutionContext, request: ModelRequest): Promise<ModelResponse> {
       const apiKey = resolveApiKey(opts);
       const headers = makeHeaders(opts);
-      const { contents, systemInstruction } = buildGeminiRequest(request);
+      const { contents, systemInstruction } = buildGeminiRequest(request, { modelId });
 
       const generationConfig: Record<string, unknown> = {};
       if (request.temperature != null) generationConfig['temperature'] = request.temperature;
@@ -78,6 +81,8 @@ export function weaveGoogleModel(
       if (request.stop) {
         generationConfig['stopSequences'] = Array.isArray(request.stop) ? request.stop : [request.stop];
       }
+      const thinkingConfig = geminiThinkingConfig(meta, request.reasoning);
+      if (thinkingConfig) generationConfig['thinkingConfig'] = thinkingConfig;
       if (request.responseFormat?.type === 'json_schema') {
         generationConfig['responseMimeType'] = 'application/json';
         generationConfig['responseSchema'] = request.responseFormat.schema;
@@ -103,11 +108,14 @@ export function weaveGoogleModel(
         const candidate = candidates?.[0];
         const parsed = parseCandidate(candidate);
         const usage = parseUsage(raw);
+        const toolCalls = parsed.toolCalls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args }));
+        const reasoningParts = geminiReasoningParts(parsed, toolCalls.map((t) => t.id), modelId);
 
         return {
           id: String(raw['responseId'] ?? ''),
           content: parsed.text,
-          toolCalls: parsed.toolCalls.length > 0 ? parsed.toolCalls : undefined,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+          ...(reasoningParts.length > 0 ? { reasoningParts } : {}),
           finishReason: mapFinishReason(parsed.finishReason),
           usage,
           model: modelId,
@@ -122,7 +130,7 @@ export function weaveGoogleModel(
     stream(ctx: ExecutionContext, request: ModelRequest): ModelStream {
       const apiKey = resolveApiKey(opts);
       const headers = makeHeaders(opts);
-      const { contents, systemInstruction } = buildGeminiRequest(request);
+      const { contents, systemInstruction } = buildGeminiRequest(request, { modelId });
 
       const generationConfig: Record<string, unknown> = {};
       if (request.temperature != null) generationConfig['temperature'] = request.temperature;
@@ -131,6 +139,8 @@ export function weaveGoogleModel(
       if (request.stop) {
         generationConfig['stopSequences'] = Array.isArray(request.stop) ? request.stop : [request.stop];
       }
+      const thinkingConfig = geminiThinkingConfig(meta, request.reasoning);
+      if (thinkingConfig) generationConfig['thinkingConfig'] = thinkingConfig;
 
       const body: Record<string, unknown> = { contents };
       if (systemInstruction) body['systemInstruction'] = systemInstruction;
@@ -155,6 +165,10 @@ export function weaveGoogleModel(
 
           if (Array.isArray(parts)) {
             for (const raw of parts as Array<Record<string, unknown>>) {
+              const signature = typeof raw['thoughtSignature'] === 'string' ? raw['thoughtSignature'] : undefined;
+              if (signature && !raw['functionCall']) {
+                yield { type: 'reasoning' as const, reasoningPart: { provider: GOOGLE_PROVIDER, model: modelId, kind: 'signed' as const, signature } };
+              }
               if (typeof raw['text'] === 'string') {
                 if (raw['thought'] === true) {
                   yield { type: 'reasoning' as const, reasoning: String(raw['text']) };
@@ -164,14 +178,14 @@ export function weaveGoogleModel(
               }
               const fc = raw['functionCall'] as Record<string, unknown> | undefined;
               if (fc && typeof fc['name'] === 'string') {
+                const id = `gemini-tool-${toolIndex++}`;
                 yield {
                   type: 'tool_call' as const,
-                  toolCall: {
-                    id: `gemini-tool-${toolIndex++}`,
-                    name: String(fc['name']),
-                    arguments: JSON.stringify(fc['args'] ?? {}),
-                  },
+                  toolCall: { id, name: String(fc['name']), arguments: JSON.stringify(fc['args'] ?? {}) },
                 };
+                if (signature) {
+                  yield { type: 'reasoning' as const, reasoningPart: { provider: GOOGLE_PROVIDER, model: modelId, kind: 'signed' as const, signature, ref: id } };
+                }
               }
             }
           }

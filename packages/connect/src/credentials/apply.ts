@@ -7,8 +7,9 @@
  */
 import type { ConnectRefusal, Send, WireRequest } from '../types.js'
 import { refusal } from '../types.js'
-import { CREDENTIAL_KINDS, HMAC_PROFILES, isCredentialKind, settingOf, type CredentialKindKey, type HmacProfile } from './catalogue.js'
+import { CREDENTIAL_KINDS, HMAC_PROFILES, isCredentialKind, isPersonKind, settingOf, type CredentialKindKey, type HmacProfile } from './catalogue.js'
 import { signHmac } from './hmac.js'
+import { obtainPersonToken, type PersonOnCall } from './person.js'
 import type { TokenCache } from './token-cache.js'
 import { requestToken } from './token.js'
 
@@ -32,6 +33,12 @@ export interface ApplyContext {
    * If it throws, the token is not used (FRAMEWORK 2.2: "store the new refresh token before using the access token").
    */
   readonly onRotate?: ((parts: Readonly<Record<string, string>>) => Promise<void>) | undefined
+  /**
+   * The person the call acts for, with the host's ports. Required by the per-person kinds (`oauth_person`,
+   * `oauth_token_exchange`, `oauth_jwt_bearer`, `oauth_saml_bearer`), whose tokens are cached per tenant and person
+   * (`cacheKey` is not used for them).
+   */
+  readonly person?: PersonOnCall | undefined
 }
 
 /** The request with the credential on it, or why not. */
@@ -41,6 +48,7 @@ const KIND_WORDS: Readonly<Record<CredentialKindKey, string>> = {
   none: 'no credential', api_key: 'the API key', bearer_token: 'the token', basic: 'the user name and password',
   oauth_client: 'the OAuth client', oauth_refresh: 'the OAuth sign-in', hmac_signing: 'the signing secret',
   jwt_bearer: 'the signed assertion', mtls: 'the client certificate',
+  oauth_person: 'your connected account', oauth_token_exchange: 'your sign-in', oauth_jwt_bearer: 'the signed assertion', oauth_saml_bearer: 'the SAML assertion',
 }
 
 const withHeader = (r: WireRequest, name: string, value: string): WireRequest => ({ ...r, headers: { ...r.headers, [name.toLowerCase()]: value } })
@@ -50,7 +58,7 @@ const badSetting = (part: string, why: string): ConnectRefusal => refusal('BAD_C
 function needSecrets(m: CredentialMaterial): ConnectRefusal | undefined {
   for (const part of CREDENTIAL_KINDS[m.kind].secretParts as readonly string[]) {
     // Public clients (PKCE) have no secret; a JWT-bearer client sends one only when its sign-in service asks for it.
-    if (part === 'client_secret' && (m.kind === 'oauth_refresh' || m.kind === 'jwt_bearer')) continue
+    if (part === 'client_secret' && (m.kind === 'oauth_refresh' || m.kind === 'jwt_bearer' || isPersonKind(m.kind))) continue
     if ((m.secrets[part] ?? '') === '') return missing(part)
   }
   for (const part of CREDENTIAL_KINDS[m.kind].settingParts as readonly { name: string; required?: boolean }[]) {
@@ -113,6 +121,19 @@ export async function applyCredential(request: WireRequest, material: Credential
     case 'mtls':
       // The certificate is public; the key is the secret. The door opens this connection's TLS with both.
       return { ok: true, request: { ...request, tls: { cert: s('client_cert'), key: material.secrets['client_key'] ?? '', ...(s('ca') === '' ? {} : { ca: s('ca') }) } } }
+    case 'oauth_person':
+    case 'oauth_token_exchange':
+    case 'oauth_jwt_bearer':
+    case 'oauth_saml_bearer': {
+      const tokenUrl = s('token_url')
+      let u: URL
+      try { u = new URL(tokenUrl) } catch { return badSetting('token_url', 'is not a web address.') }
+      if (u.protocol !== 'https:') return badSetting('token_url', 'must be a secure (https) address.')
+      if (context.person === undefined) return refusal('NEEDS_PERSON', `${KIND_WORDS[material.kind]} acts for one person, and no person is on this call.`)
+      const r = await obtainPersonToken(material.kind, material, context.person, { send: context.send, cache: context.cache, now })
+      if (!r.ok) return r
+      return { ok: true, request: withHeader(request, 'authorization', `Bearer ${r.token}`) }
+    }
     case 'jwt_bearer':
     case 'oauth_client':
     case 'oauth_refresh': {

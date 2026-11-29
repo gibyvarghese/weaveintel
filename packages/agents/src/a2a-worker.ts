@@ -41,7 +41,7 @@ import {
   a2aPartsText,
   newUUIDv7,
 } from '@weaveintel/core';
-import { weaveA2AClient } from '@weaveintel/a2a';
+import { weaveA2AClient, type A2AClientOptions } from '@weaveintel/a2a';
 import type { WorkerDefinition } from './supervisor-runtime.js';
 
 // ─── Options ──────────────────────────────────────────────────
@@ -60,8 +60,15 @@ export interface WeaveA2AWorkerOptions {
   /**
    * Bearer token sent as `Authorization: Bearer <token>` on all requests.
    * When omitted the request is sent without an Authorization header.
+   * A static token suits a service account only; to call as the person, use `clientOptions.getHeaders`.
    */
   bearerToken?: string;
+  /**
+   * How the default client reaches the agent: the host's own `fetch` (its outbound door) and a per-call
+   * `getHeaders(url, ctx)` that signs each call as the person (token exchange, on-behalf-of). When `getHeaders`
+   * is given it wins over `bearerToken`. Ignored when `client` is given.
+   */
+  clientOptions?: A2AClientOptions;
   /**
    * Worker name used as the key in the supervisor's worker map.
    * Defaults to `agentCard.name` when a card is provided, or `'a2a-worker'`.
@@ -85,11 +92,19 @@ export interface WeaveA2AWorkerOptions {
   client?: A2AClient;
 }
 
-// ─── Lazy-discovered card helper ──────────────────────────────
+// ─── Client and lazy-discovered card ──────────────────────────
 
-async function resolveCard(opts: WeaveA2AWorkerOptions): Promise<AgentCard> {
+/** The client a worker uses: the one given, else the default client with the host's transport and credential. */
+function workerClient(opts: WeaveA2AWorkerOptions): A2AClient {
+  if (opts.client) return opts.client;
+  const base = opts.clientOptions ?? {};
+  const token = opts.bearerToken;
+  if (base.getHeaders || !token) return weaveA2AClient(base);
+  return weaveA2AClient({ ...base, getHeaders: async () => ({ authorization: `Bearer ${token}` }) });
+}
+
+async function resolveCard(opts: WeaveA2AWorkerOptions, client: A2AClient): Promise<AgentCard> {
   if (opts.agentCard) return opts.agentCard;
-  const client = opts.client ?? weaveA2AClient();
   return client.discover(opts.agentUrl);
 }
 
@@ -100,8 +115,7 @@ async function resolveCard(opts: WeaveA2AWorkerOptions): Promise<AgentCard> {
  * Each `generate()` call converts the last user message to an A2A task,
  * sends it, and converts the response back to a `ModelResponse`.
  */
-function buildA2AModel(opts: WeaveA2AWorkerOptions, card: AgentCard): Model {
-  const client = opts.client ?? weaveA2AClient();
+function buildA2AModel(opts: WeaveA2AWorkerOptions, card: AgentCard, client: A2AClient = workerClient(opts)): Model {
   const agentUrl = opts.agentUrl;
 
   const capSet = weaveCapabilities(capabilityId('model.chat'));
@@ -201,7 +215,8 @@ function buildA2AModel(opts: WeaveA2AWorkerOptions, card: AgentCard): Model {
 export async function weaveA2AWorker(
   opts: WeaveA2AWorkerOptions,
 ): Promise<WorkerDefinition> {
-  const card = await resolveCard(opts);
+  const client = workerClient(opts);
+  const card = await resolveCard(opts, client);
 
   const name = opts.name ?? card.name ?? 'a2a-worker';
   const description =
@@ -209,7 +224,7 @@ export async function weaveA2AWorker(
     card.description ??
     `Remote A2A agent at ${opts.agentUrl}`;
 
-  const model = buildA2AModel(opts, card);
+  const model = buildA2AModel(opts, card, client);
 
   return {
     name,

@@ -1,7 +1,7 @@
 {
   "name": "@weaveintel/live-agents-runtime",
   "version": "0.2.4",
-  "description": "Generic, DB-driven runtime atop @weaveintel/live-agents — handler registry + built-in plugins (agentic.react, deterministic.forward).",
+  "description": "Generic, DB-driven runtime atop @weaveintel/live-agents \u2014 handler registry + built-in plugins (agentic.react, deterministic.forward).",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -28,7 +28,8 @@
     "@weaveintel/agents": "^0.3.2",
     "@weaveintel/core": "^0.3.1",
     "@weaveintel/live-agents": "^0.1.5",
-    "@weaveintel/tools": "^0.2.3"
+    "@weaveintel/tools": "^0.2.3",
+    "@weaveintel/tools-computer": "^0.1.0"
   },
   "license": "MIT",
   "repository": {

@@ -7,6 +7,7 @@
  * stateful conversations, and streaming.
  */
 
+import { toStrictSchema } from './openai-strict.js';
 import type {
   ExecutionContext,
   ResponseModel,
@@ -262,7 +263,7 @@ export function weaveOpenAIResponseModel(
       if (request.store != null) body['store'] = request.store;
       if (request.responseFormat) {
         if (request.responseFormat.type === 'json_schema') {
-          body['text'] = { format: { type: 'json_schema', name: request.responseFormat.name, schema: request.responseFormat.schema, strict: request.responseFormat.strict } };
+          body['text'] = { format: { type: 'json_schema', name: request.responseFormat.name, schema: request.responseFormat.strict === true ? toStrictSchema(request.responseFormat.schema) : request.responseFormat.schema, strict: request.responseFormat.strict } };
         } else {
           body['text'] = { format: { type: request.responseFormat.type } };
         }

@@ -9,7 +9,9 @@ import { refusal } from '../types.js'
 import { encodeValue } from './encodings.js'
 import { getAt, setAt } from './paths.js'
 import { clauseTakesNoValue, joinClauses, writeClause } from './query.js'
-import type { OperationSpec, QueryDialect, RequestMapping } from './spec.js'
+import type { AccessFilter } from './access.js'
+import type { OperationSpec, PersonScope, QueryDialect, RequestMapping } from './spec.js'
+import { personValue } from './access.js'
 import { applyTransform, type ChoiceMaps } from './transforms.js'
 
 /** The built request, or why not. */
@@ -35,7 +37,12 @@ export function safeToRepeat(spec: Pick<OperationSpec, 'method' | 'idempotency'>
   return spec.method === 'GET' || spec.idempotency !== 'none'
 }
 
-function valueOf(row: RequestMapping, input: Readonly<Record<string, unknown>>, settings: Readonly<Record<string, string>>, maps: ChoiceMaps): unknown {
+function valueOf(row: RequestMapping, input: Readonly<Record<string, unknown>>, settings: Readonly<Record<string, string>>, maps: ChoiceMaps, person: PersonScope | undefined): unknown {
+  if (row.from === 'person') {
+    // Filled by code from the person on the call; never defaulted, never from the input.
+    const v = person === undefined ? undefined : personValue(person, row.source)
+    return encodeValue(row.encoding, row.transform === undefined || row.transform === 'none' ? v : applyTransform(row.transform, v, row.transformArg ?? '', maps))
+  }
   const raw = row.from === 'input' ? getAt(input, row.source) : row.from === 'setting' ? settings[row.source] : row.source
   let v = row.transform === undefined || row.transform === 'none' ? raw : applyTransform(row.transform, raw, row.transformArg ?? '', maps)
   if (isEmpty(v) && row.defaultValue !== undefined && row.defaultValue !== '') v = row.defaultValue
@@ -47,6 +54,19 @@ function allowed(key: string, allow: readonly string[]): boolean {
   return allow.some((a) => (a.endsWith('*') ? key.startsWith(a.slice(0, -1)) && key.length > a.length - 1 : key === a))
 }
 
+/** Whether a plain row's target reaches the access filter's target (the same parameter, or an enclosing body part). */
+function overlaps(t: string, a: string): boolean {
+  if (t === a) return true
+  const [tp, ...tr] = t.split(':')
+  const [ap, ...ar] = a.split(':')
+  if (tp !== 'body' || ap !== 'body') return false
+  const tw = tr.join(':')
+  const aw = ar.join(':')
+  if (tw === '$' || tw === '*') return true
+  const tb = tw.endsWith('.*') ? tw.slice(0, -2) : tw
+  return aw === tb || aw.startsWith(`${tb}.`) || tb.startsWith(`${aw}.`)
+}
+
 const asText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v))
 
 /**
@@ -55,9 +75,10 @@ const asText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringi
  * @param rows Its `out` rows.
  * @param input The tool's checked input.
  * @param settings The connection's non-secret settings.
- * @param options The repeat key, when the operation sends one; choice maps for `choice_map` transforms.
+ * @param options The repeat key, when the operation sends one; choice maps for `choice_map` transforms; the person
+ *   the call acts for (`person` rows); an access filter joined with AND into its target's query.
  */
-export function buildRequest(spec: OperationSpec, rows: readonly RequestMapping[], input: Readonly<Record<string, unknown>>, settings: Readonly<Record<string, string>>, options: { readonly idempotencyKey?: string | undefined; readonly choiceMaps?: ChoiceMaps | undefined } = {}): BuildResult {
+export function buildRequest(spec: OperationSpec, rows: readonly RequestMapping[], input: Readonly<Record<string, unknown>>, settings: Readonly<Record<string, string>>, options: { readonly idempotencyKey?: string | undefined; readonly choiceMaps?: ChoiceMaps | undefined; readonly person?: PersonScope | undefined; readonly access?: AccessFilter | undefined } = {}): BuildResult {
   let base: URL
   try { base = new URL(spec.baseUrl) } catch { return refusal('NOT_AN_ADDRESS', 'The connection’s address is not a web address.') }
   if (base.protocol !== 'https:') return refusal('NOT_HTTPS', 'Only secure (https) addresses can be reached.')
@@ -71,16 +92,26 @@ export function buildRequest(spec: OperationSpec, rows: readonly RequestMapping[
   let whole: { readonly value: unknown } | undefined
   let hasBody = false
   const clauses = new Map<string, { dialect: QueryDialect; clauses: string[]; orders: string[] }>()
-  for (const row of rows) {
+  const plainTargets = new Set<string>()
+  const person = options.person
+  // Person rows go last, so a value code sets replaces whatever an input wrote to the same target.
+  const ordered = [...rows.filter((r) => r.from !== 'person'), ...rows.filter((r) => r.from === 'person')]
+  if (ordered.some((r) => r.from === 'person') && person === undefined) return refusal('NO_PERSON', 'This needs to know who it is for, and no person is on this call.')
+  for (const row of ordered) {
     const [part, ...rest] = row.target.split(':')
     const where = rest.join(':')
     if (row.clause !== undefined) {
       if (part !== 'query' && part !== 'body') return refusal('BAD_OPERATION', `The operation ${spec.key} has a filter row writing to “${row.target}”; filters go in a query parameter or a body field.`)
       const noValue = clauseTakesNoValue(row.clause.operator)
-      const v = noValue ? undefined : valueOf(row, input, settings, maps)
+      const v = noValue ? undefined : valueOf(row, input, settings, maps, person)
       if (!noValue && isEmpty(v)) {
+        if (row.from === 'person') return refusal('NO_PERSON_VALUE', `Your ${words(row.source)} is not known, so this was not sent.`)
         if (row.required === true) return refusal('BAD_INPUT', `The ${words(row.source)} is needed.`)
         continue
+      }
+      const acc = options.access
+      if (!noValue && acc !== undefined && row.target === acc.target && acc.language.acceptsOwnValue !== undefined && !acc.language.acceptsOwnValue(v)) {
+        return refusal('UNSAFE_FILTER_VALUE', `The ${words(row.source)} contains query characters that can’t be searched for here, so nothing was sent.`)
       }
       const w = writeClause(row.clause, v)
       if (!w.ok) return w
@@ -90,14 +121,20 @@ export function buildRequest(spec: OperationSpec, rows: readonly RequestMapping[
       clauses.set(row.target, into)
       continue
     }
-    const v = valueOf(row, input, settings, maps)
+    const v = valueOf(row, input, settings, maps, person)
+    if (row.from !== 'person' && (part === 'query' || part === 'body')) plainTargets.add(row.target)
     if (isEmpty(v)) {
+      if (row.from === 'person') return refusal('NO_PERSON_VALUE', `Your ${words(row.source)} is not known, so this was not sent.`)
       if (row.required === true || part === 'path') return refusal('BAD_INPUT', `The ${words(row.source)} is needed.`)
       continue
     }
     switch (part) {
       case 'path': pathValues.set(where, asText(v)); break
-      case 'query': for (const each of Array.isArray(v) ? v : [v]) query.push([where, asText(each)]); break
+      case 'query': {
+        if (row.from === 'person') for (let i = query.length - 1; i >= 0; i--) if (query[i]![0] === where) query.splice(i, 1)
+        for (const each of Array.isArray(v) ? v : [v]) query.push([where, asText(each)])
+        break
+      }
       case 'header': headers[where.toLowerCase()] = asText(v); break
       case 'part': {
         if (spec.bodyFormat !== 'multipart') return refusal('BAD_OPERATION', `The operation ${spec.key} writes a part, but its body is not multipart.`)
@@ -125,6 +162,22 @@ export function buildRequest(spec: OperationSpec, rows: readonly RequestMapping[
       }
       default: return refusal('BAD_OPERATION', `The operation ${spec.key} has a mapping to “${row.target}”, which is not a part of a request.`)
     }
+  }
+  const access = options.access
+  if (access !== undefined) {
+    // The filter is joined only with clause rows (fixed shape); a free value written to the same target could undo it.
+    if ([...plainTargets].some((t) => overlaps(t, access.target))) {
+      return refusal('ACCESS_TARGET_WRITTEN', `The operation ${spec.key} writes its own value where the access filter goes, so it can’t run for one person.`)
+    }
+    const own = clauses.get(access.target)
+    if (own !== undefined && own.dialect !== access.language.name) return refusal('BAD_OPERATION', `The operation ${spec.key} and its access definition use two query languages in “${access.target}”.`)
+    const [part, ...rest] = access.target.split(':')
+    const where = rest.join(':')
+    if (part !== 'query' && part !== 'body') return refusal('BAD_OPERATION', `An access filter goes in a query parameter or a body field, not “${access.target}”.`)
+    const text = access.language.combine(own?.clauses ?? [], access.anyOf, own?.orders ?? [])
+    clauses.delete(access.target)
+    if (part === 'query') query.push([where, text])
+    else { setAt(body, where, text); hasBody = true }
   }
   for (const [target, c] of clauses) {
     const text = joinClauses(c.dialect, c.clauses, c.orders)

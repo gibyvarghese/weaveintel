@@ -1,12 +1,25 @@
 /**
- * MCP tool definitions for browser tools
+ * MCP tool definitions for browser tools (fetch, extract, read, scrape, sitemap).
+ *
+ * All five only read, so each is `read-only`. They take the shared `allowedHosts` hook: the URL and every redirect
+ * hop must be on the list (redirects are followed here, one hop at a time, so a hop off the list is never fetched).
+ * What they return is page content, marked untrusted.
  */
-import type { Tool, ToolInput, ToolOutput, ExecutionContext } from '@weaveintel/core';
+import type { ToolInput, ToolOutput } from '@weaveintel/core';
+import {
+  assertHostAllowed,
+  defineUiTool,
+  untrustedOutput,
+  UiSafetyRefusal,
+  type UiTool,
+  type UiToolSpec,
+} from '@weaveintel/tools/ui-safety';
 import { fetchPage } from './fetcher.js';
 import { extractContent } from './extractor.js';
 import { readability } from './readability.js';
 import { scrape } from './scraper.js';
 import { parseSitemap } from './sitemap.js';
+import type { FetchOptions, FetchResult } from './types.js';
 
 const URL_PARAMS = {
   type: 'object',
@@ -16,78 +29,92 @@ const URL_PARAMS = {
   required: ['url'],
 } as const;
 
-export function createBrowserTools(): Tool[] {
-  return [
-    {
-      schema: {
-        name: 'browser_fetch',
-        description: 'Fetch a web page and return its raw HTML',
-        parameters: URL_PARAMS,
-      },
-      async invoke(_ctx: ExecutionContext, input: ToolInput): Promise<ToolOutput> {
-        const url = String(input.arguments['url']);
-        const result = await fetchPage({ url, timeout: 30_000 });
-        return { content: JSON.stringify({ status: result.status, html: result.html.slice(0, 50_000), latencyMs: result.latencyMs }) };
-      },
+export interface BrowserToolOptions {
+  /** Hosts the tools may fetch from (exact, or `*.example.com` for subdomains). Unset: no host limit. */
+  readonly allowedHosts?: readonly string[];
+  /** Replaces the page fetch (tests, or a host's own transport). Default: `fetchPage`. */
+  readonly fetchPage?: (options: FetchOptions) => Promise<FetchResult>;
+}
+
+const MAX_REDIRECTS = 5;
+
+/** Fetch `url`; with `allowedHosts`, follow redirects by hand and refuse any hop off the list before fetching it. */
+async function fetchWithinHosts(url: string, opts: BrowserToolOptions): Promise<FetchResult> {
+  const fetcher = opts.fetchPage ?? fetchPage;
+  if (opts.allowedHosts === undefined) return fetcher({ url, timeout: 30_000 });
+  assertHostAllowed(url, opts.allowedHosts);
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const result = await fetcher({ url: current, timeout: 30_000, followRedirects: false });
+    const location = result.headers['location'];
+    if (result.status >= 300 && result.status < 400 && location) {
+      const next = new URL(location, current).toString();
+      assertHostAllowed(next, opts.allowedHosts, 'a redirect');
+      current = next;
+      continue;
+    }
+    // A transport that followed redirects itself still has to land on an allowed host.
+    assertHostAllowed(result.url || current, opts.allowedHosts, 'a redirect');
+    return result;
+  }
+  throw new UiSafetyRefusal('host_not_allowed', `refused: more than ${MAX_REDIRECTS} redirects from ${url}`);
+}
+
+function readTool(
+  name: string,
+  description: string,
+  parameters: Record<string, unknown>,
+  run: (url: string, input: ToolInput) => Promise<{ data: Record<string, unknown>; url: string }>,
+): UiToolSpec {
+  return {
+    schema: { name, description, parameters, riskLevel: 'read-only' },
+    describe: (_ctx, input) => {
+      const url = String(input.arguments['url']);
+      return { action: 'fetch', target: url, url, summary: `Read ${url}` };
     },
-    {
-      schema: {
-        name: 'browser_extract',
-        description: 'Fetch a page and extract structured content (title, text, links, images, metadata)',
-        parameters: URL_PARAMS,
-      },
-      async invoke(_ctx: ExecutionContext, input: ToolInput): Promise<ToolOutput> {
-        const url = String(input.arguments['url']);
-        const page = await fetchPage({ url, timeout: 30_000 });
-        const content = extractContent(page.html);
-        return { content: JSON.stringify(content) };
-      },
+    async execute(_ctx, input): Promise<ToolOutput> {
+      const { data, url } = await run(String(input.arguments['url']), input);
+      return untrustedOutput(data, { source: 'page', url });
     },
-    {
-      schema: {
-        name: 'browser_read',
-        description: 'Fetch a page and extract the main article text (readability mode)',
-        parameters: URL_PARAMS,
-      },
-      async invoke(_ctx: ExecutionContext, input: ToolInput): Promise<ToolOutput> {
-        const url = String(input.arguments['url']);
-        const page = await fetchPage({ url, timeout: 30_000 });
-        const result = readability(page.html);
-        return { content: JSON.stringify(result) };
-      },
-    },
-    {
-      schema: {
-        name: 'browser_scrape',
-        description: 'Scrape structured data from a page using CSS selectors',
-        parameters: {
-          type: 'object',
-          properties: {
-            url: { type: 'string', description: 'URL to scrape' },
-            selectors: { type: 'object', description: 'Map of field name to CSS selector', additionalProperties: { type: 'string' } },
-          },
-          required: ['url', 'selectors'],
+  };
+}
+
+export function createBrowserTools(options: BrowserToolOptions = {}): UiTool[] {
+  const get = (url: string) => fetchWithinHosts(url, options);
+  const specs = [
+    readTool('browser_fetch', 'Fetch a web page and return its raw HTML', URL_PARAMS, async (url) => {
+      const result = await get(url);
+      return { data: { status: result.status, html: result.html.slice(0, 50_000), latencyMs: result.latencyMs }, url: result.url || url };
+    }),
+    readTool('browser_extract', 'Fetch a page and extract structured content (title, text, links, images, metadata)', URL_PARAMS, async (url) => {
+      const page = await get(url);
+      return { data: { ...extractContent(page.html) }, url: page.url || url };
+    }),
+    readTool('browser_read', 'Fetch a page and extract the main article text (readability mode)', URL_PARAMS, async (url) => {
+      const page = await get(url);
+      return { data: { ...readability(page.html) }, url: page.url || url };
+    }),
+    readTool(
+      'browser_scrape',
+      'Scrape structured data from a page using CSS selectors',
+      {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'URL to scrape' },
+          selectors: { type: 'object', description: 'Map of field name to CSS selector', additionalProperties: { type: 'string' } },
         },
+        required: ['url', 'selectors'],
       },
-      async invoke(_ctx: ExecutionContext, input: ToolInput): Promise<ToolOutput> {
-        const args = input.arguments;
-        const url = String(args['url']);
-        const selectors = (args['selectors'] ?? {}) as Record<string, string>;
-        const result = await scrape(url, { selectors });
-        return { content: JSON.stringify(result) };
+      async (url, input) => {
+        const selectors = (input.arguments['selectors'] ?? {}) as Record<string, string>;
+        const result = await scrape(url, { selectors }, get);
+        return { data: { ...result }, url: result.url || url };
       },
-    },
-    {
-      schema: {
-        name: 'browser_sitemap',
-        description: 'Parse a sitemap XML and return all URLs',
-        parameters: URL_PARAMS,
-      },
-      async invoke(_ctx: ExecutionContext, input: ToolInput): Promise<ToolOutput> {
-        const url = String(input.arguments['url']);
-        const entries = await parseSitemap(url);
-        return { content: JSON.stringify(entries) };
-      },
-    },
+    ),
+    readTool('browser_sitemap', 'Parse a sitemap XML and return all URLs', URL_PARAMS, async (url) => {
+      const entries = await parseSitemap(url, get);
+      return { data: { entries }, url };
+    }),
   ];
+  return specs.map((spec) => defineUiTool(spec));
 }

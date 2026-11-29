@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
-export { createCuaToolRegistry, type CuaToolRegistryOptions } from './cua-tool-registry.js';
-export { wrapModelForCua, type WrapModelForCuaOptions } from './wrap-model-for-cua.js';
+// The tool registry and the model wrapper live in @weaveintel/tools-computer, so any weaveAgent can use them
+// without the live-agents mesh. They are re-exported here so existing imports keep working.
+export { createCuaToolRegistry, type CuaToolRegistryOptions, wrapModelForCua, type WrapModelForCuaOptions } from '@weaveintel/tools-computer';
 export { createCuaWeaveAgent, type CuaWeaveAgentConfig } from './create-cua-weave-agent.js';
