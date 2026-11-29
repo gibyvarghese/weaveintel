@@ -24,6 +24,7 @@ export {
   embeddingSkillRetriever,
   hybridSkillRetriever,
   createSkillRouter,
+  skillChoiceConfidence,
 } from './retrieval.js';
 export type {
   SkillEmbedFn,
@@ -35,7 +36,47 @@ export type {
   HybridRetrieverConfig,
   SkillRouterConfig,
   SkillRouterResult,
+  SkillRouteOptions,
+  SkillRouterOutcome,
+  SkillChoiceConfidence,
+  SkillConfidenceInput,
+  SkillConfidenceDetail,
 } from './retrieval.js';
+
+// Choosing a skill for a chat message — shortlist, one model call, checked in code (0.3.0).
+export {
+  chooseSkill,
+  isChatSkill,
+  isShortAnswerTo,
+  skillSelectData,
+  parseSkillSelectAnswer,
+  overlapProblems,
+  runSkillChoosingCases,
+  skillChoiceMeets,
+  SKILL_SELECT_PROMPT,
+  SKILL_SELECT_SCHEMA,
+  SKILL_SELECT_SCHEMA_NAME,
+  SKILL_SELECT_DATA_BEGIN,
+  SKILL_SELECT_DATA_END,
+  SKILL_CHOOSER_DEFAULTS,
+} from './skill-choice.js';
+export type {
+  ChooseSkillInput,
+  SkillChoice,
+  SkillChoiceResult,
+  SkillChoiceTrace,
+  SkillChoiceDecidedBy,
+  SkillChooserSettings,
+  SkillChatTurn,
+  SkillSelectFn,
+  SkillSelectInput,
+  SkillSelectOpenRun,
+  SkillSelectAnswer,
+  SkillOverlapProblem,
+  SkillChoosingCase,
+  SkillChoosingCaseResult,
+  SkillChooserDeps,
+} from './skill-choice.js';
 
 // Skill composition — dependency graph resolution (requires / conflicts / provides→precondition).
 export { resolveSkillGraph, detectRequiresCycle, isSkillTerminated } from './skill-graph.js';

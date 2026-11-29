@@ -65,6 +65,69 @@ Nothing changes for existing code: **lexical stays the default**, and the embedd
 opt-in. For very large or multi-tenant catalogs you can back the index with a vector store from
 `@weaveintel/retrieval` instead of the built-in in-memory one.
 
+## Choosing a skill (one model call, checked in code)
+
+`chooseSkill` is the whole "which skill handles this chat message?" step, for a catalog of skills kept as data.
+You give it the message, recent turns, the skills **this person may use** (filter for access first — nothing else is
+ever looked at), the conversation's open runs, and one injected model call. It answers one of four things:
+
+- `skill` — run this skill, with a `confidence` (`high` / `medium` / `low`) **computed in code** from the
+  retriever's score gaps and whether the model agreed with the retriever's first choice — never from the model's words;
+- `clarify` — two skills fit and the message can't tell them apart: ask the `question`, offer the `options`;
+- `stay` — the message continues an open run (a short answer such as "ThinkPad X1" or "yes" to the question it is
+  waiting on stays **without a model call**);
+- `none` — no skill fits; answer as a general assistant.
+
+The model's answer is validated, never trusted: an invented skill id becomes `none`, a clarify needs two offered
+options, a low-confidence pick of a skill with side effects becomes a clarify, a `button`-only skill is never picked
+for a typed message, and if the model fails or times out the lexical top is used only when it clearly matched and has
+no side effects. Every result carries a `trace` (the shortlist with scores, the raw answer, which check decided).
+
+```ts
+import { chooseSkill, SKILL_SELECT_PROMPT, SKILL_SELECT_SCHEMA, defineSkill } from '@weaveintel/skills';
+
+const skills = [
+  defineSkill({
+    id: 'it.laptop.order', name: 'Request a laptop', summary: 'Order a new laptop or monitor.',
+    whenToUse: 'The person wants new hardware.', whenNotToUse: 'A broken device that needs fixing.',
+    examples: [{ input: 'I need a new laptop', output: '' }],
+    counterExamples: ['my laptop screen is broken'],   // lowers this skill; shown to the model as "should not pick"
+    policy: { sideEffectsAllowed: true },
+  }),
+  // …
+];
+
+const { choice, trace } = await chooseSkill({
+  message: 'I need a new laptop for the new starter',
+  history: recentTurns,                          // [{ role: 'user' | 'assistant', text }]
+  skills: skillsThisPersonMayUse,
+  openRuns: [{ id: 'run-7', skillId: 'it.laptop.order',
+    waiting: { prompt: 'Which model?', expects: 'choice', options: [{ id: 'x1', label: 'ThinkPad X1' }] } }],
+  // One structured call. `data` is the fenced data block (message and turns as JSON strings).
+  select: ({ data }) => model.json({ system: SKILL_SELECT_PROMPT, user: data, schema: SKILL_SELECT_SCHEMA }),
+  embed,                                         // optional: hybrid shortlist (meaning + words)
+  hasSideEffects: (s) => catalog.writes(s.id),   // from your catalog, never from the model
+  settings: { timeoutMs: 4000 },                 // see SKILL_CHOOSER_DEFAULTS
+});
+```
+
+Two helpers keep a catalog choosable as it grows:
+
+- `overlapProblems(skills)` is a quality gate: each example message is ranked against the catalog with that example
+  removed from its own skill (so it cannot vouch for itself). An example that ranks another skill first, two skills
+  whose examples pick each other, or a counter-example the rest of its card still attracts, is reported.
+- `runSkillChoosingCases(cases, deps)` runs message → expected-choice cases through `chooseSkill` for an eval suite.
+
+The router learned the same moves: a `createSkillRouter` selector may now return `outcome: 'clarify'` (with
+`clarifySkillIds`) or `outcome: 'stay'` (with a `stayRunId` from `route(query, skills, { openRuns })`), and every
+routed result carries `outcome` and a code-computed `confidence` (`skillChoiceConfidence`). Old selectors work unchanged.
+
+**How scoring treats the card (changed in 0.3.0).** Example messages (`examples[].input`) count as matches and are on
+the embedding card; `counterExamples` and `whenNotToUse` only ever lower a skill (0.2.x counted `whenNotToUse` words
+as matches). A skill with no lexical overlap scores 0 and is never returned by the lexical retriever, whatever its
+`priority`. Hybrid candidates carry `lexicalScore` and `embeddingScore`, because their RRF `score` is rank-based and
+gaps between RRF scores mean nothing.
+
 ## Composing skills (dependencies & order)
 
 Big tasks usually need **several skills working together in the right order** — "load the data →
@@ -484,7 +547,12 @@ Success Rate 0**. Run it: [`examples/169-skill-benchmark-realworld.ts`](../../ex
 | `BUILT_IN_SKILLS` | Ready-made skills you can register as-is. |
 | `activateSkills` | Match a query against a set of skills and return the activated set (accepts an optional `retriever`). |
 | `lexicalSkillRetriever` / `embeddingSkillRetriever` / `hybridSkillRetriever` | Candidate-finding strategies: word-overlap (default), meaning-based, or both blended. |
-| `createSkillRouter` | Retrieve a small top-K then select among them — keeps huge catalogs cheap. |
+| `createSkillRouter` | Retrieve a small top-K then select among them — keeps huge catalogs cheap. The selector may also clarify or stay. |
+| `chooseSkill` | Pick the skill for a chat message: short-answer stay, shortlist, one model call, checked in code; returns skill / clarify / stay / none plus a trace. |
+| `SKILL_SELECT_PROMPT` / `SKILL_SELECT_SCHEMA` / `skillSelectData` | The selector call's instruction, JSON schema, and fenced data block. |
+| `skillChoiceConfidence` | High / medium / low from score gaps (on a comparable scale) and the selector's agreement with the retriever. |
+| `overlapProblems` | Quality gate: example messages that would pick a different skill (self-vouching removed). |
+| `runSkillChoosingCases` / `skillChoiceMeets` | Run message → expected-choice eval cases through `chooseSkill`. |
 | `createSkillEmbeddingIndex` | A cached in-memory embedding index over skill cards (re-embeds only what changed). |
 | `parseSkillPackage` / `skillPackageToDefinition` | Read a `SKILL.md` folder into a package, and bridge it into a normal `SkillDefinition`. |
 | `readSkillFile` / `runSkillScript` | Level-3 access: open a bundled reference file, or run a bundled script in an injected sandbox with safe defaults. |
