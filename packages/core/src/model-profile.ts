@@ -70,10 +70,13 @@ function normaliseMime(mimeType: string | undefined): string {
 
 // ─── The profile ─────────────────────────────────────────────
 
+/** The agent cases the conformance probe measures. */
+export type AgentProbeCase = 'agent:native_tools' | 'agent:forced_tool' | 'agent:parallel_tools' | 'agent:reasoning_replay';
+
 /** One observation made by a conformance probe. */
 export interface ProbeEvidence {
-  /** The feature checked, or `chat` for the plain round trip every other check depends on. */
-  readonly feature: ModelFeature | 'chat';
+  /** The feature checked, `chat` for the plain round trip every other check depends on, or an agent case. */
+  readonly feature: ModelFeature | 'chat' | AgentProbeCase;
   readonly ok: boolean;
   /** One plain sentence: what was sent and what came back (never a secret, never the whole reply). */
   readonly note: string;
@@ -194,6 +197,62 @@ export function splitThinkTags(text: string): { text: string; thinking: string }
   const close = out.indexOf('</think>');
   if (close >= 0 && thoughts.length === 0) { thoughts.push(out.slice(0, close).trim()); out = out.slice(close + 8); }
   return { text: out.trim(), thinking: thoughts.filter(Boolean).join('\n\n') };
+}
+
+/** A streaming version of `splitThinkTags`: feed text pieces as they arrive, get the visible text and the thinking apart. */
+export interface ThinkTagFilter {
+  push(piece: string): { text: string; thinking: string };
+  /** Whatever is still held back at the end of the stream. */
+  flush(): { text: string; thinking: string };
+}
+
+/**
+ * Split `<think>...</think>` out of a stream whose tags may be cut across pieces. A piece that might be the start
+ * of a tag is held back until the next one shows whether it is. `startInThink` is for models whose template opens
+ * the thinking block itself, so the stream carries only the closing tag.
+ */
+export function createThinkTagFilter(options: { readonly startInThink?: boolean } = {}): ThinkTagFilter {
+  const OPEN = '<think>';
+  const CLOSE = '</think>';
+  let inThink = options.startInThink ?? false;
+  let buf = '';
+  let trimNext = false;
+  const heldPrefix = (s: string, tag: string): number => {
+    for (let n = Math.min(tag.length - 1, s.length); n > 0; n--) if (tag.startsWith(s.slice(s.length - n))) return n;
+    return 0;
+  };
+  return {
+    push(piece) {
+      buf += piece;
+      let text = '';
+      let thinking = '';
+      for (;;) {
+        const tag = inThink ? CLOSE : OPEN;
+        const at = buf.indexOf(tag);
+        if (at >= 0) {
+          if (inThink) thinking += buf.slice(0, at);
+          else text += buf.slice(0, at);
+          buf = buf.slice(at + tag.length);
+          if (inThink) trimNext = true;
+          inThink = !inThink;
+          continue;
+        }
+        const keep = heldPrefix(buf, tag);
+        const out = buf.slice(0, buf.length - keep);
+        buf = buf.slice(buf.length - keep);
+        if (inThink) thinking += out;
+        else text += out;
+        break;
+      }
+      if (trimNext && text !== '') { text = text.replace(/^\s+/, ''); if (text !== '') trimNext = false; }
+      return { text, thinking };
+    },
+    flush() {
+      const rest = buf;
+      buf = '';
+      return inThink ? { text: '', thinking: rest } : { text: rest, thinking: '' };
+    },
+  };
 }
 
 const DEFAULT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];

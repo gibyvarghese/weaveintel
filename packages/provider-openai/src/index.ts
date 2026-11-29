@@ -9,6 +9,12 @@ export {
   type OpenAIProviderOptions,
 } from './openai.js';
 
+// Model rows (capabilities, reasoning style, the agent part) as a profile
+export { openaiCapabilityProfile } from './openai-models.js';
+
+// A chat Model over the Responses API that keeps encrypted reasoning between tool steps
+export { weaveOpenAIResponsesChatModel, buildResponsesInput } from './openai-responses-chat.js';
+
 // Responses API (agentic loop with built-in tools)
 export {
   weaveOpenAIResponseModel,
