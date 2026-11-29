@@ -45,6 +45,7 @@ import type {
 } from '@weaveintel/core';
 import {
   agenticOf,
+  fencedBlocks,
   jsonFromText,
   replayableReasoning,
   splitThinkTags,
@@ -175,7 +176,7 @@ export type PromptedReply =
 /** Read a prompted model's reply: one tool call (checked against its schema), an answer, or what is wrong with it. */
 export function readPromptedReply(raw: string, tools: readonly ToolDefinition[]): PromptedReply {
   const text = splitThinkTags(raw).text;
-  const blocks = [...text.matchAll(/```[a-zA-Z_]*\s*\n?([\s\S]*?)```/g)].map((m) => (m[1] ?? '').trim()).filter((b) => b !== '');
+  const blocks = fencedBlocks(text, 'word').map((b) => b.trim()).filter((b) => b !== '');
   const trimmed = text.trim();
   if (blocks.length === 0 && /^[[{]/.test(trimmed)) blocks.push(trimmed);
   if (blocks.length === 0) return { kind: 'answer', text: trimmed };

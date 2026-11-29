@@ -18,7 +18,7 @@
 
 import { WeaveIntelError } from './errors.js';
 import type { AgenticProfile } from './model-profile.js';
-import { splitThinkTags } from './model-profile.js';
+import { fencedBlocks, splitThinkTags } from './model-profile.js';
 import type { JsonSchema, Message, ModelRequest } from './models.js';
 
 /** The instruction added for a model that cannot be forced into a schema. */
@@ -90,8 +90,8 @@ function balancedSpan(text: string): string | undefined {
 export function jsonFromText(text: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
   const clean = splitThinkTags(text).text.trim();
   const tries: string[] = [clean];
-  const fence = /```(?:json|JSON)?\s*\n?([\s\S]*?)```/.exec(clean);
-  if (fence?.[1]) tries.push(fence[1].trim());
+  const fence = fencedBlocks(clean, 'json', 1)[0];
+  if (fence) tries.push(fence.trim());
   const span = balancedSpan(clean);
   if (span) tries.push(span);
   for (const t of tries) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agenticOf, replayableReasoning, splitThinkTags, textOnlyProfile } from './index.js';
+import { agenticOf, fencedBlocks, replayableReasoning, splitThinkTags, textOnlyProfile } from './index.js';
 
 describe('the agent part of a model profile', () => {
   it('treats an unknown model as the weakest agent', () => {
@@ -42,6 +42,20 @@ describe('inline <think> tags', () => {
     expect(splitThinkTags('a<think>x</think>b<think>y</think>c')).toEqual({ text: 'abc', thinking: 'x\n\ny' });
     const started = Date.now();
     splitThinkTags('<think>' + '<think>a'.repeat(50_000));
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+});
+
+describe('fencedBlocks', () => {
+  it('reads each fenced body, skipping the language word', () => {
+    expect(fencedBlocks('a ```json\n{"x":1}\n``` b ```ts\nlet y``` c')).toEqual(['{"x":1}\n', 'let y']);
+    expect(fencedBlocks('```ts\nlet y```', 'json')).toEqual(['ts\nlet y']);
+    expect(fencedBlocks('```json {"a":2}``` ```{}```', 'json', 1)).toEqual(['{"a":2}']);
+    expect(fencedBlocks('```open and never closed')).toEqual([]);
+  });
+  it('stays linear on a fence followed by a long run of whitespace', () => {
+    const started = Date.now();
+    fencedBlocks('```' + '\t'.repeat(200_000));
     expect(Date.now() - started).toBeLessThan(500);
   });
 });

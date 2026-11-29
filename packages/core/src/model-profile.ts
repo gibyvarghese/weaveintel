@@ -212,6 +212,35 @@ export function splitThinkTags(text: string): { text: string; thinking: string }
   return { text: out.trim(), thinking: thoughts.filter(Boolean).join('\n\n') };
 }
 
+/**
+ * The bodies of the ```fenced``` blocks in a model's text, in order: after the opening fence, its language word and
+ * any whitespace are skipped; the body runs to the next fence. An unclosed fence ends the search. `lang: 'json'` skips
+ * only `json`/`JSON` as the language word, `lang: 'word'` any run of letters and underscores.
+ *
+ * A linear scan, not a lazy regex: model output is untrusted, and a fence followed by a long run of whitespace with no
+ * close would make a regex rescan it from every position (polynomial time).
+ */
+export function fencedBlocks(text: string, lang: 'json' | 'word' = 'word', limit = Infinity): string[] {
+  const out: string[] = [];
+  let at = 0;
+  while (out.length < limit) {
+    const open = text.indexOf('```', at);
+    if (open < 0) break;
+    let i = open + 3;
+    if (lang === 'json') {
+      if (text.startsWith('json', i) || text.startsWith('JSON', i)) i += 4;
+    } else {
+      while (i < text.length && /[A-Za-z_]/.test(text[i]!)) i += 1;
+    }
+    while (i < text.length && /\s/.test(text[i]!)) i += 1;
+    const close = text.indexOf('```', i);
+    if (close < 0) break;
+    out.push(text.slice(i, close));
+    at = close + 3;
+  }
+  return out;
+}
+
 /** A streaming version of `splitThinkTags`: feed text pieces as they arrive, get the visible text and the thinking apart. */
 export interface ThinkTagFilter {
   push(piece: string): { text: string; thinking: string };

@@ -310,6 +310,7 @@ export {
   agenticOf,
   replayableReasoning,
   splitThinkTags,
+  fencedBlocks,
   createThinkTagFilter,
   type ThinkTagFilter,
   type AgenticProfile,
