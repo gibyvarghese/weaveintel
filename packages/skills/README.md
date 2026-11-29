@@ -427,6 +427,47 @@ import { skillAcceptsModality, filterSkillsByModality } from '@weaveintel/skills
 filterSkillsByModality(catalog, 'image'); // only the skills that handle images
 ```
 
+## Agents and skills as rows people and assistants change (definitions)
+
+`@weaveintel/skills/definitions` keeps every agent and skill a workspace owns as a **definition** with numbered
+**versions**, so they are data, not code. A person writes a draft in a form, or an assistant writes it from a
+description through model tools; a person publishes it; the previous version is kept, so a roll back is one call.
+
+```ts
+import { createDefinitionRegister, createInMemoryDefinitionStore, planAgent } from '@weaveintel/skills/definitions';
+
+const register = createDefinitionRegister({ store: createInMemoryDefinitionStore(), prompts /* your prompt library */ });
+await register.create({ tenantId: 'acme', actor: { id: 'alice' }, kind: 'skill', key: 'classify_incident', spec });
+await register.publish({ tenantId: 'acme', actor: { id: 'alice' }, kind: 'skill', key: 'classify_incident' });
+await register.saveDraft({ tenantId: 'acme', actor: { id: 'alice', via: 'assistant' }, kind: 'skill', key: 'classify_incident', patch: { instructions: '…' } });
+await register.rollback({ tenantId: 'acme', actor: { id: 'bob' }, kind: 'skill', key: 'classify_incident', toVersion: 1 });
+const run = await planAgent(register, { tenantId: 'acme', key: 'triage' }, { prompts, context: { tenant_name: 'Acme' } });
+```
+
+- **Versions:** draft → (review) → live; publishing retires the old live version, a roll back marks it `rolled_back`.
+  A discarded draft stays in history. Every version has its author, everyone who edited it, who approved it, a
+  content hash and a field-level diff from the version it was based on. Concurrent saves are refused by revision.
+- **Approvals are configuration** (`policy`, fixed or per tenant and kind): by default nothing needs approval except
+  `remove` (gone for good), which needs two people besides the one asking. Nobody who wrote a version can approve it.
+  The register checks counts; the host's own approvals collect them and pass `approvedBy`.
+- **Checks:** a malformed spec cannot be saved; an incomplete one saves as a draft but cannot be published.
+  Publishing also checks references: the agent's skills (at a `versionPin`, or live), its workers (no loops), and
+  prompt bindings against the prompt library. Add your own gates with `checks` (an evaluation suite, say).
+- **Prompt bindings:** `prompt: { prompt, version?, variables }` links a prompt from `@weaveintel/prompts`; a pin is
+  exact (never silently moved), and each variable comes from the input, the run context, or a fixed value.
+- **What runs:** `toSkillDefinition` turns a published skill into a `SkillDefinition` (with a generated JSON-schema
+  output contract and confidence thresholds); `planAgent` resolves an agent, its prompt, skills and workers for one
+  tenant and lists every version it used (`provenance`).
+- **Assistant tools:** `definitionTools({ register })` gives a model `definition_list`, `definition_read`,
+  `definition_draft` (whole spec or JSON merge patch), `definition_check` and `definition_versions`. They act for
+  `ctx.userId` in `ctx.tenantId`, record `via: 'assistant'`, and never publish.
+- **Multi-tenant:** every call names a tenant; `lineage` lets a tenant use a parent's (or the platform's shipped)
+  definitions until it publishes its own. Retiring its own never silently falls back to someone else's.
+- **Your own tables:** implement `DefinitionStore` over them (`DEFINITION_COLUMNS`, `DEFINITION_VERSION_COLUMNS`,
+  the row codecs) and prove it with `runDefinitionStoreContract`.
+
+Run it: [`examples/packages/skills-definitions.ts`](../../examples/packages/skills-definitions.ts).
+
 ## Benchmarking your skills layer
 
 How do you know your skills setup is actually *good*? `runSkillBenchmark()` scores it the way the

@@ -32,6 +32,7 @@ understand what a single package does and how to configure it.
 
 | File | Package | What it demonstrates |
 |------|---------|----------------------|
+| `skills-definitions.ts` | `@weaveintel/skills` (`./definitions`) | Agents and skills as versioned tenant rows: an assistant drafts through tools, a person publishes, patch, diff, roll back; approvals as configuration; prompt bindings; `planAgent` with provenance; store contract |
 | `resilience.ts` | `@weaveintel/resilience` | Token bucket, circuit breaker, retry, concurrency limiter, endpoint registry |
 | `tenancy.ts` | `@weaveintel/tenancy` | Config override layers, entitlement gating, budget enforcement |
 | `extraction.ts` | `@weaveintel/extraction` | Document transform pipeline, metadata/entity/code/task stages |

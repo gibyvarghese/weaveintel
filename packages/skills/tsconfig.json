@@ -16,6 +16,9 @@
     },
     {
       "path": "../retrieval"
+    },
+    {
+      "path": "../prompts"
     }
   ]
 }
