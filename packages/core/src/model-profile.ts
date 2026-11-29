@@ -28,6 +28,7 @@ import { WeaveIntelError } from './errors.js';
 import type { ExecutionContext } from './context.js';
 import type {
   ContentPart,
+  ReasoningPart,
   EmbeddingModel,
   EmbeddingVector,
   ModelInfo,
@@ -112,6 +113,87 @@ export interface ModelCapabilityProfile {
   /** ISO time of the measurement, for `measured`. */
   readonly measuredAt?: string;
   readonly evidence?: readonly ProbeEvidence[];
+  /** How the model behaves as an agent. Absent = unknown: treated as the weakest agent (prompted tools, one call, no reasoning). */
+  readonly agentic?: AgenticProfile;
+}
+
+/**
+ * What a model can do as an agent. Fail closed: anything absent is the weakest value.
+ * The runtime adapts to this (a prompted tool protocol, one call per step, a validated structured fallback, the
+ * right reasoning wire) so the same skill runs on any model; the safety checks never depend on it.
+ */
+export interface AgenticProfile {
+  /** `native`: the API takes tool definitions; `prompted`: tools must be described in the prompt; `none`: no tools at all. */
+  readonly toolCalling: 'native' | 'prompted' | 'none';
+  readonly parallelToolCalls?: boolean;
+  /** Can be forced to call a tool (`required` or a named tool). */
+  readonly forcedToolChoice?: boolean;
+  /** The most tools it handles well in one request; the runtime offers no more directly (beyond this, `find_tools`). */
+  readonly toolBudget?: number;
+  readonly structured: 'json_schema' | 'json_object' | 'prompted';
+  /** How thinking is controlled: not at all, adaptive, a token budget, an effort level, or always on (cannot be turned off). */
+  readonly reasoningControl: 'none' | 'adaptive' | 'budget' | 'effort' | 'always';
+  /** What must happen to earlier reasoning: `signed` = must be sent back unchanged; `drop` = must not be sent back; `none` = nothing returned. */
+  readonly reasoningReplay: 'signed' | 'drop' | 'none';
+  /** Thinking arrives inside the text as `<think>...</think>` (many open-weight reasoners) and must be stripped. */
+  readonly inlineThinkTags?: boolean;
+  readonly promptCache?: 'explicit' | 'automatic' | 'none';
+  /** Tools the provider runs itself. */
+  readonly serverTools?: readonly ('web_search' | 'computer_use' | 'code_execution')[];
+  /** A measured 0..1 score from the probe's agent mini-suite (right tool, valid arguments, asks rather than guesses). */
+  readonly agentGrade?: number;
+}
+
+/** The weakest agent: what the runtime assumes when nothing is known. */
+export const WEAKEST_AGENT: AgenticProfile = {
+  toolCalling: 'prompted',
+  parallelToolCalls: false,
+  forcedToolChoice: false,
+  toolBudget: 5,
+  structured: 'prompted',
+  reasoningControl: 'none',
+  reasoningReplay: 'none',
+  promptCache: 'none',
+};
+
+/** The agent part of a profile, with every absent value filled with the weakest one. */
+export function agenticOf(profile: Pick<ModelCapabilityProfile, 'agentic'> | undefined): Required<Omit<AgenticProfile, 'agentGrade' | 'serverTools'>> & Pick<AgenticProfile, 'agentGrade' | 'serverTools'> {
+  const a = profile?.agentic;
+  return {
+    toolCalling: a?.toolCalling ?? WEAKEST_AGENT.toolCalling,
+    parallelToolCalls: a?.parallelToolCalls ?? false,
+    forcedToolChoice: a?.forcedToolChoice ?? false,
+    toolBudget: a?.toolBudget ?? WEAKEST_AGENT.toolBudget!,
+    structured: a?.structured ?? WEAKEST_AGENT.structured,
+    reasoningControl: a?.reasoningControl ?? 'none',
+    reasoningReplay: a?.reasoningReplay ?? 'none',
+    inlineThinkTags: a?.inlineThinkTags ?? false,
+    promptCache: a?.promptCache ?? 'none',
+    ...(a?.serverTools ? { serverTools: a.serverTools } : {}),
+    ...(a?.agentGrade !== undefined ? { agentGrade: a.agentGrade } : {}),
+  };
+}
+
+/** The reasoning parts a provider may be handed back: same provider (and model when the part names one), and only when the model's replay is `signed`. */
+export function replayableReasoning(
+  parts: readonly ReasoningPart[] | undefined,
+  provider: string,
+  model: string,
+  replay: AgenticProfile['reasoningReplay'],
+): ReasoningPart[] {
+  if (replay !== 'signed' || !parts) return [];
+  return parts.filter((p) => p.provider === provider && (p.model === undefined || p.model === model));
+}
+
+/** Text with `<think>...</think>` blocks removed, and the thinking they held (an unclosed block at the start counts too). */
+export function splitThinkTags(text: string): { text: string; thinking: string } {
+  const thoughts: string[] = [];
+  let out = text.replace(/<think>([\s\S]*?)<\/think>/g, (_m, t: string) => { thoughts.push(t.trim()); return ''; });
+  const open = out.indexOf('<think>');
+  if (open >= 0) { thoughts.push(out.slice(open + 7).trim()); out = out.slice(0, open); }
+  const close = out.indexOf('</think>');
+  if (close >= 0 && thoughts.length === 0) { thoughts.push(out.slice(0, close).trim()); out = out.slice(close + 8); }
+  return { text: out.trim(), thinking: thoughts.filter(Boolean).join('\n\n') };
 }
 
 const DEFAULT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];

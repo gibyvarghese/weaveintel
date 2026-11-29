@@ -31,6 +31,7 @@ import {
   filterByCostCeiling,
 } from './policy.js';
 import type { ModelCandidate } from './policy.js';
+import { agenticShortfall, type AgenticNeeds } from './agentic-needs.js';
 import type { DecisionStore } from './decision.js';
 import { inferTaskType } from './inference.js';
 import type { TaskInferenceHintsMap } from './inference.js';
@@ -105,7 +106,7 @@ export class SmartModelRouter implements IModelRouter {
    * Returns the selected model + provider with an explanation.
    */
   async route(
-    request: { prompt: string; context?: RoutingContext },
+    request: { prompt: string; context?: RoutingContext; agentic?: AgenticNeeds },
     policy: RoutingPolicy,
   ): Promise<RoutingDecision> {
     const healthList = this.healthTracker.listHealth();
@@ -132,6 +133,15 @@ export class SmartModelRouter implements IModelRouter {
 
     // 2.5 Phase 2: task-aware filters
     const exclusionReasons: Array<{ modelId: string; providerId: string; reason: string }> = [];
+
+    // Agent minimums, from each candidate's profile (no profile = the weakest agent). Never from a model name.
+    if (request.agentic) {
+      eligible = eligible.filter((c) => {
+        const short = agenticShortfall(this.profiles.get(`${c.providerId}:${c.modelId}`), request.agentic);
+        if (short.length > 0) exclusionReasons.push({ modelId: c.modelId, providerId: c.providerId, reason: `agent profile lacks: ${short.join(', ')}` });
+        return short.length === 0;
+      });
+    }
     let inferred = { taskKey: '', source: 'default' as TaskTypeInferenceSource };
     let capabilityScoreUsed = false;
     let taskCapabilities: ModelCapabilityInfo[] = [];
@@ -223,6 +233,11 @@ export class SmartModelRouter implements IModelRouter {
             reason: `no candidate for policy "${policy.id}" can, and neither can its fallback`,
           });
         }
+      }
+      // Nor to one that does not meet the agent minimums.
+      const fbShort = agenticShortfall(this.profiles.get(`${fb.providerId}:${fb.modelId}`), request.agentic);
+      if (fbShort.length > 0) {
+        throw new Error(`No model for policy "${policy.id}" meets the agent needs, and neither does its fallback (lacks: ${fbShort.join(', ')})`);
       }
       selected = fb;
       reason = 'All candidates filtered out; using fallback';

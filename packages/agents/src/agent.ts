@@ -31,6 +31,7 @@ import type {
   SupervisorConfig,
   ResponseFormat,
   ModelRequest,
+  ReasoningPart,
   Tool,
 } from '@weaveintel/core';
 import {
@@ -419,7 +420,7 @@ export interface ToolCallingAgentOptions {
    * `maxTokens` must leave room for a thinking budget. The loop's own fields (messages, tools,
    * toolChoice, responseFormat) always win.
    */
-  modelOptions?: Pick<ModelRequest, 'metadata' | 'maxTokens' | 'temperature' | 'topP' | 'promptCache' | 'stop'>;
+  modelOptions?: Pick<ModelRequest, 'metadata' | 'maxTokens' | 'temperature' | 'topP' | 'promptCache' | 'stop' | 'reasoning' | 'parallelToolCalls'>;
 }
 
 /**
@@ -502,6 +503,11 @@ function createToolQuarantine(enabled: boolean, tools: ToolRegistry) {
 async function buildDefaultCritic(model: Model, criteria?: string): Promise<Critic> {
   const { createSelfCritic } = await import('./reflect.js');
   return createSelfCritic({ model, criteria });
+}
+
+/** The `reasoning` field for an assistant message: the model's parts, when it returned any. */
+function withReasoning(parts: readonly ReasoningPart[] | undefined): { reasoning?: readonly ReasoningPart[] } {
+  return parts && parts.length > 0 ? { reasoning: parts } : {};
 }
 
 // ─── P2-2: Structured output validation ──────────────────────
@@ -911,10 +917,12 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
           // Handle tool calls
           if (response.toolCalls && response.toolCalls.length > 0) {
             // Append assistant message with tool calls
+            // Keep the model's reasoning parts on its turn: a provider that signs them needs them back unchanged.
             messages.push({
               role: 'assistant',
               content: response.content || '',
               toolCalls: response.toolCalls,
+              ...withReasoning(response.reasoningParts),
             });
 
             // P2-1: Execute tools — parallel (default) or sequential.
@@ -1191,7 +1199,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
           return buildResult(
             steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'completed',
             Object.keys(completedMeta).length > 0 ? completedMeta : undefined,
-            [...messages, { role: 'assistant', content: finalContent }],
+            [...messages, { role: 'assistant', content: finalContent, ...withReasoning(response.reasoningParts) }],
           );
         }
 
@@ -1321,6 +1329,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
         if (model.stream) {
           let accText = '';
           let accToolCalls: ToolCall[] = [];
+          const accReasoning: ReasoningPart[] = [];
           let finalUsage = { prompt: 0, completion: 0 };
 
           for await (const chunk of await withObservedSpan(
@@ -1348,6 +1357,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
                 (last as { id: string; name: string; arguments: string }).arguments += tc.arguments;
               }
             }
+            if (chunk.reasoningPart) accReasoning.push(chunk.reasoningPart);
             if (chunk.type === 'usage' && chunk.usage) {
               finalUsage = { prompt: chunk.usage.promptTokens, completion: chunk.usage.completionTokens };
             }
@@ -1357,7 +1367,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
           totalCompletionTokens += finalUsage.completion;
 
           if (accToolCalls.length > 0) {
-            messages.push({ role: 'assistant', content: accText || '', toolCalls: accToolCalls });
+            messages.push({ role: 'assistant', content: accText || '', toolCalls: accToolCalls, ...withReasoning(accReasoning) });
 
             // P2-1: Parallel tool execution in streaming path.
             if (streamParallel) {
@@ -1445,7 +1455,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
               steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime,
               streamGuardrailDenied ? 'guardrail_denied' : 'completed',
               streamStructuredOutputParsed !== undefined ? { structuredOutput: streamStructuredOutputParsed } : undefined,
-              [...messages, { role: 'assistant', content: streamFinalContent }],
+              [...messages, { role: 'assistant', content: streamFinalContent, ...withReasoning(accReasoning) }],
             ),
           };
           return;
@@ -1469,7 +1479,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
         totalCompletionTokens += response.usage.completionTokens;
 
         if (response.toolCalls && response.toolCalls.length > 0) {
-          messages.push({ role: 'assistant', content: response.content || '', toolCalls: response.toolCalls });
+          messages.push({ role: 'assistant', content: response.content || '', toolCalls: response.toolCalls, ...withReasoning(response.reasoningParts) });
 
           // P2-1: Parallel tool execution in fallback path.
           if (streamParallel) {

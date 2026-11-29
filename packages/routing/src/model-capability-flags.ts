@@ -1,13 +1,15 @@
 /**
  * @weaveintel/routing — Baseline model capability flags
  *
- * Centralises the per-model capability knowledge that the routing layer and
- * database seed both need.  The flags reflect published model characteristics
- * (thinking/reasoning, vision, native JSON mode, computer use, long context,
- * realtime audio) and must be kept in sync as new models are added.
+ * The name lists below are a SEED only: the starting values a database is filled with before anything is known
+ * about a model. The truth is the model's capability profile (declared by an administrator, or measured by the
+ * conformance probe): pass it and every flag it can answer comes from the profile, never from the name. Do not
+ * add to these lists to teach the runtime about a model — record a profile for it instead.
  *
  * Convention: 1 = supported, 0 = not supported (matches the DB column type).
  */
+
+import type { ModelCapabilityProfile } from '@weaveintel/core';
 
 export interface ModelCapabilityFlags {
   /** Extended thinking / chain-of-thought reasoning mode. */
@@ -126,12 +128,29 @@ const LONG_CONTEXT_MODELS = new Set([
 ]);
 
 /**
- * Return baseline capability flags for a model ID.
+ * Capability flags for a model. With a `profile`, every flag the profile can answer comes from it (thinking from
+ * its agent reasoning control, vision, JSON from structured output, computer use from its server tools, long
+ * context from its context size); the seed lists answer only what the profile does not say.
  *
- * These flags are used when seeding `model_capability_scores` rows and when
- * the routing layer needs to filter candidates by capability at query time.
+ * Without a profile these are the seed values used when filling `model_capability_scores` rows.
  */
-export function getModelCapabilityFlags(modelId: string): ModelCapabilityFlags {
+export function getModelCapabilityFlags(modelId: string, profile?: ModelCapabilityProfile): ModelCapabilityFlags {
+  const seed = seedFlags(modelId);
+  if (!profile) return seed;
+  const a = profile.agentic;
+  const bit = (v: boolean): 0 | 1 => (v ? 1 : 0);
+  return {
+    supports_thinking: a ? bit(a.reasoningControl !== 'none') : seed.supports_thinking,
+    supports_vision: bit(profile.vision),
+    supports_json_mode: bit(profile.structuredOutput || (a !== undefined && a.structured !== 'prompted')),
+    supports_computer_use: a ? bit((a.serverTools ?? []).includes('computer_use')) : seed.supports_computer_use,
+    supports_realtime_audio: seed.supports_realtime_audio,
+    supports_long_context: profile.contextTokens !== undefined ? bit(profile.contextTokens >= 512_000) : seed.supports_long_context,
+  };
+}
+
+/** The seed flags for a model name (see the module header: a starting value, not the truth). */
+function seedFlags(modelId: string): ModelCapabilityFlags {
   return {
     supports_thinking:       THINKING_MODELS.has(modelId) ? 1 : 0,
     supports_vision:         NON_VISION_MODELS.has(modelId) ? 0 : 1,
@@ -146,7 +165,8 @@ export function getModelCapabilityFlags(modelId: string): ModelCapabilityFlags {
  * Return the advertised context window size in thousands of tokens.
  * Used by the migration and seed to populate context_window_k.
  */
-export function getModelContextWindowK(modelId: string): number | null {
+export function getModelContextWindowK(modelId: string, profile?: Pick<ModelCapabilityProfile, 'contextTokens'>): number | null {
+  if (profile?.contextTokens !== undefined) return Math.round(profile.contextTokens / 1000);
   const MAP: Record<string, number> = {
     'claude-sonnet-4-6':         200,
     'claude-opus-4-7':           200,
@@ -198,7 +218,8 @@ export function getModelContextWindowK(modelId: string): number | null {
 /**
  * Return the max output tokens in thousands for a given model.
  */
-export function getModelMaxOutputK(modelId: string): number | null {
+export function getModelMaxOutputK(modelId: string, profile?: Pick<ModelCapabilityProfile, 'maxOutputTokens'>): number | null {
+  if (profile?.maxOutputTokens !== undefined) return Math.round(profile.maxOutputTokens / 1000);
   const MAP: Record<string, number> = {
     'claude-sonnet-4-6':         64,
     'claude-opus-4-7':           32,

@@ -59,6 +59,8 @@ export {
   SKILL_SELECT_DATA_BEGIN,
   SKILL_SELECT_DATA_END,
   SKILL_CHOOSER_DEFAULTS,
+  skillSelectorFromModel,
+  skillSelectRequest,
 } from './skill-choice.js';
 export type {
   ChooseSkillInput,
@@ -76,6 +78,7 @@ export type {
   SkillChoosingCase,
   SkillChoosingCaseResult,
   SkillChooserDeps,
+  SkillSelectorModelOptions,
 } from './skill-choice.js';
 
 // Skill composition — dependency graph resolution (requires / conflicts / provides→precondition).

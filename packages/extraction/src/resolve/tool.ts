@@ -7,8 +7,13 @@
 // each exact value through `onSeen` (so a later write can check its provenance), and answers plain text telling the
 // model to echo an exact value back to the person, or to ask the person to pick, or to ask rather than guess. The
 // structured `Resolution` rides along in `metadata.resolution` for a host to render however it likes.
+//
+// Any model: pass the calling model's capability `profile`. A model that calls tools through a prompt, or cannot
+// be held to a JSON schema, often sends loose arguments ("Date_Time", `normalized`, `text` for words, the
+// arguments as a JSON string). With such a profile the tool reads those forms (`readResolveArgs`); it still never
+// guesses a kind it cannot read, and its answers keep saying "ask the person" rather than "pick one".
 
-import { weaveTool, type ExecutionContext, type Tool } from '@weaveintel/core';
+import { agenticOf, jsonFromText, weaveTool, type ExecutionContext, type ModelCapabilityProfile, type Tool } from '@weaveintel/core';
 import { resolveChoice, type ChoiceOption } from './choice.js';
 import { resolveDateTime, type ResolveLabelOptions } from './datetime.js';
 import { resolveRecord, type RecordPorts } from './record.js';
@@ -102,6 +107,76 @@ export interface ResolveValueDeps {
   readonly name?: string | undefined;
   /** Replace the description the model reads. */
   readonly description?: string | undefined;
+  /**
+   * The calling model's capability profile. When its tools are prompted (or it cannot be held to a JSON schema),
+   * loose argument forms are read too (see `readResolveArgs`).
+   */
+  readonly profile?: Pick<ModelCapabilityProfile, 'agentic'> | undefined;
+}
+
+/** True when a model with this profile may send loose tool arguments. @public */
+export function looseArgumentsFrom(profile: Pick<ModelCapabilityProfile, 'agentic'> | undefined): boolean {
+  const a = agenticOf(profile);
+  return a.toolCalling !== 'native' || a.structured !== 'json_schema';
+}
+
+const KIND_ALIASES: Readonly<Record<string, ResolveValueKind>> = {
+  datetime: 'date_time',
+  date_time: 'date_time',
+  'date-time': 'date_time',
+  'date time': 'date_time',
+  date: 'date',
+  record: 'record',
+  person: 'person',
+  group: 'group',
+  choice: 'choice',
+};
+
+/**
+ * The tool's arguments, read strictly (as the schema says) or, when `loose`, also in the forms weaker models send:
+ * the arguments as a JSON string or under `arguments`, a kind in another case or spelling, `normalized` for
+ * `normalised`, and `text` / `phrase` / `value` for `words`. A kind it cannot read stays unread.
+ * @public
+ */
+export function readResolveArgs(
+  raw: Record<string, unknown>,
+  loose: boolean,
+): { kind?: ResolveValueKind; words: string; table?: string; field?: string; normalised?: string } {
+  let args: Record<string, unknown> = raw;
+  if (loose) {
+    const inner = args['arguments'] ?? args['args'];
+    if (typeof inner === 'string') {
+      const j = jsonFromText(inner);
+      if (j.ok && typeof j.value === 'object' && j.value !== null) args = j.value as Record<string, unknown>;
+    } else if (typeof inner === 'object' && inner !== null && !Array.isArray(inner)) {
+      args = inner as Record<string, unknown>;
+    }
+  }
+  const str = (...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const v = args[k];
+      if (typeof v === 'string' && (loose ? v.trim() !== '' : v !== '')) return loose ? v.trim() : v;
+      if (loose && typeof v === 'number') return String(v);
+    }
+    return undefined;
+  };
+  const rawKind = args['kind'];
+  let kind: ResolveValueKind | undefined;
+  if (typeof rawKind === 'string') {
+    if ((RESOLVE_VALUE_KINDS as readonly string[]).includes(rawKind)) kind = rawKind as ResolveValueKind;
+    else if (loose) kind = KIND_ALIASES[rawKind.trim().toLowerCase()];
+  }
+  const words = loose ? str('words', 'text', 'phrase', 'value') ?? '' : typeof args['words'] === 'string' ? (args['words'] as string) : '';
+  const table = str('table');
+  const field = str('field');
+  const normalised = loose ? str('normalised', 'normalized') : str('normalised');
+  return {
+    ...(kind !== undefined ? { kind } : {}),
+    words,
+    ...(table !== undefined ? { table } : {}),
+    ...(field !== undefined ? { field } : {}),
+    ...(normalised !== undefined ? { normalised } : {}),
+  };
 }
 
 /** What the model reads for a resolution. @public */
@@ -130,23 +205,21 @@ export function resolutionText(r: Resolution, kind: string): string {
  */
 export function resolveValueTool(deps: ResolveValueDeps): Tool {
   const name = deps.name ?? RESOLVE_VALUE_TOOL;
+  const loose = deps.profile !== undefined && looseArgumentsFrom(deps.profile);
   return weaveTool<Record<string, unknown>>({
     name,
     description: deps.description ?? RESOLVE_VALUE_DESCRIPTION,
     parameters: RESOLVE_VALUE_PARAMETERS as never,
-    execute: async (args, ctx) => {
-      const rawKind = args['kind'];
-      const kind =
-        typeof rawKind === 'string' && (RESOLVE_VALUE_KINDS as readonly string[]).includes(rawKind)
-          ? (rawKind as ResolveValueKind)
-          : undefined;
-      const words = typeof args['words'] === 'string' ? args['words'] : '';
-      const str = (k: string): string | undefined => {
-        const v = args[k];
-        return typeof v === 'string' && v !== '' ? v : undefined;
-      };
+    execute: async (rawArgs, ctx) => {
+      const read = readResolveArgs(rawArgs ?? {}, loose);
+      const kind = read.kind;
+      const words = read.words;
+      const str = (k: 'table' | 'field' | 'normalised'): string | undefined => read[k];
       if (kind === undefined)
-        return { content: `kind must be one of ${RESOLVE_VALUE_KINDS.join(', ')}.`, isError: true };
+        return {
+          content: `kind must be one of ${RESOLVE_VALUE_KINDS.join(', ')}.${loose ? ` Call ${name} again with {"kind": "<one of those>", "words": "<the person's words>"}; if you do not know which, ask the person.` : ''}`,
+          isError: true,
+        };
       let table: string | undefined;
       let r: Resolution;
       if (kind === 'date_time' || kind === 'date') {

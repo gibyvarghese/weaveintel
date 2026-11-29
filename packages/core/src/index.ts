@@ -284,6 +284,8 @@ export {
   type TranscriptSegment,
   type TranscriptionResult,
   type AudioModel,
+  type ReasoningPart,
+  type ReasoningRequest,
 } from './models.js';
 
 // Model capability profiles (what a model or connection can read and do, as data)
@@ -304,6 +306,11 @@ export {
   unsupportedPart,
   assertProfileSupports,
   asMultimodalEmbeddingModel,
+  WEAKEST_AGENT,
+  agenticOf,
+  replayableReasoning,
+  splitThinkTags,
+  type AgenticProfile,
   type ModelFeature,
   type ModelCapabilityProfile,
   type ProbeEvidence,
@@ -1015,3 +1022,13 @@ export {
 
 // Strict address classification for fetching URLs a person supplied (public unicast only)
 export { classifyAddress, classifyIPv4, classifyIPv6, isPublicAddress, type AddressClass } from './net-address.js';
+
+// Structured answers on any model (schema downgrade, JSON from text, typed error)
+export {
+  structuredFallbackRequest,
+  structuredInstruction,
+  withSystemText,
+  jsonFromText,
+  StructuredAnswerError,
+  isStructuredAnswerError,
+} from './model-structured.js';

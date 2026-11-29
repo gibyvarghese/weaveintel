@@ -51,6 +51,42 @@ export interface Message {
   readonly name?: string;
   readonly toolCallId?: string;
   readonly toolCalls?: readonly ToolCall[];
+  /**
+   * The model's own reasoning from an earlier assistant turn, carried so a provider that signs it can be handed it
+   * back unchanged (Anthropic thinking signatures, Gemini thought signatures, Bedrock `reasoningContent`, OpenAI
+   * encrypted reasoning items). Opaque: never shown to a person, never edited. A provider replays only the parts
+   * whose `provider` (and `model`, when set) match its own; every other part is dropped.
+   */
+  readonly reasoning?: readonly ReasoningPart[];
+}
+
+/** One piece of a model's reasoning, as its provider returned it. */
+export interface ReasoningPart {
+  /** The provider family that produced it (`anthropic`, `openai`, `google`, `bedrock`, ...). */
+  readonly provider: string;
+  /** The model that produced it; replay is limited to the same model when set. */
+  readonly model?: string;
+  /** `text`: readable thinking; `signed`: thinking plus a signature that must go back unchanged; `redacted` / `encrypted`: opaque data only. */
+  readonly kind: 'text' | 'signed' | 'redacted' | 'encrypted';
+  readonly text?: string;
+  readonly signature?: string;
+  /** Opaque provider data (redacted thinking data, an encrypted reasoning item, a thought signature's anchor). */
+  readonly data?: string;
+  /** A provider's own id for the item (for example an OpenAI reasoning item id), or the tool call id a signature belongs to. */
+  readonly ref?: string;
+}
+
+/**
+ * How much the model should think. Each provider maps it to its own wire; a model that cannot be controlled ignores
+ * it. `off` asks for no thinking where the model allows it; `auto` lets the model decide (adaptive);
+ * `on` asks for thinking with an optional `effort` or `budgetTokens`.
+ */
+export interface ReasoningRequest {
+  readonly mode: 'off' | 'auto' | 'on';
+  readonly effort?: 'low' | 'medium' | 'high';
+  readonly budgetTokens?: number;
+  /** Ask for a readable summary of the thinking where the provider offers one. Never shown to the person by the runtime. */
+  readonly summary?: boolean;
 }
 
 // ─── Tool calling types ──────────────────────────────────────
@@ -122,6 +158,10 @@ export interface ModelRequest {
    * (`'5m'` default, `'1h'` extended).
    */
   readonly promptCache?: { readonly ttl?: '5m' | '1h' };
+  /** Typed thinking control (replaces provider-specific `metadata.thinking` / `reasoning_effort`). */
+  readonly reasoning?: ReasoningRequest;
+  /** Allow the model to return more than one tool call in a step. Default: the provider's default. */
+  readonly parallelToolCalls?: boolean;
 }
 
 export interface ModelResponse {
@@ -132,6 +172,8 @@ export interface ModelResponse {
   readonly usage: TokenUsage;
   readonly model: string;
   readonly reasoning?: string;
+  /** The reasoning as replayable parts; put on the assistant message of the next request unchanged. */
+  readonly reasoningParts?: readonly ReasoningPart[];
   readonly metadata?: Record<string, unknown>;
 }
 
@@ -162,6 +204,8 @@ export interface StreamChunk {
   readonly text?: string;
   readonly toolCall?: Partial<ToolCall>;
   readonly reasoning?: string;
+  /** A completed reasoning part (with its signature), emitted when the provider finishes one. */
+  readonly reasoningPart?: ReasoningPart;
   readonly usage?: TokenUsage;
 }
 

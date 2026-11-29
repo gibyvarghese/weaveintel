@@ -24,14 +24,17 @@
  *   - A declined, changed, expired, held or refused write is never reported to the model as success.
  *   - Every save is compare-and-set; a turn holds a short lease so two requests on one run don't race.
  *
- * Provider-neutral: thinking is passed as request metadata both major providers read (`thinking` for
- * Anthropic — adaptive or a budget — and `reasoningEffort` for OpenAI) through `weaveAgent`'s
- * `modelOptions`.
+ * Any model: thinking is passed as the typed `ModelRequest.reasoning` (each provider maps it to its own wire).
+ * Give the spec the model's capability `profile` and the session adapts to it: the model is wrapped with
+ * `adaptModelForAgent` (prompted tools, one call per step, structured fallback, reasoning replay), the
+ * tools offered directly are capped at the profile's tool budget (the rest behind `deferTools`, e.g. a
+ * `find_tools` registry), and a model that cannot be asked to think gets the `plan` tool by default.
  */
 
 import { randomUUID } from 'node:crypto';
-import type { ExecutionContext, Message, Model, Tool, ToolInput, ToolOutput, ToolRegistry } from '@weaveintel/core';
-import { weaveTool } from '@weaveintel/core';
+import type { ExecutionContext, Message, Model, ModelCapabilityProfile, ReasoningRequest, Tool, ToolInput, ToolOutput, ToolRegistry } from '@weaveintel/core';
+import { agenticOf, weaveTool } from '@weaveintel/core';
+import { adaptModelForAgent, type AdaptModelOptions } from './model-adapter.js';
 import { weaveAgent, type ToolCallingAgentOptions } from './agent.js';
 import { EndTurnSignal, endTurnOf } from './end-turn.js';
 import {
@@ -150,8 +153,23 @@ export interface SkillSessionSpec {
   /** The skill's instructions: the system prompt. */
   readonly instructions: string;
   readonly model: Model;
+  /**
+   * The model's capability profile. When given, the model is adapted to it (`adaptModelForAgent`), the direct
+   * tool limit is capped at its tool budget, and planning is on by default for a model with no thinking control.
+   */
+  readonly profile?: ModelCapabilityProfile;
+  /** Options for the adapter (only with `profile`). `false` uses the model as it is. */
+  readonly adapt?: AdaptModelOptions | false;
   /** The skill's tools. Read live: a tool registered mid-run (e.g. by `find_tools`) is offered next step. */
   readonly tools?: ToolRegistry;
+  /** The most skill tools offered directly. Capped at the profile's `toolBudget`. Applied through `deferTools`. */
+  readonly directToolLimit?: number;
+  /**
+   * How to offer more tools than the direct limit: given the skill's tools and the limit, return the registry the
+   * agent sees (for example `createDeferredToolRegistry(allowed, { directLimit })` from `@weaveintel/tools`, which
+   * offers `find_tools` beyond the limit). Without it every tool is offered.
+   */
+  readonly deferTools?: (allowed: ToolRegistry, directLimit: number) => ToolRegistry;
   /** Default 12. */
   readonly maxSteps?: number;
   readonly thinking?: SkillThinking;
@@ -161,7 +179,8 @@ export interface SkillSessionSpec {
   readonly modelMetadata?: Readonly<Row>;
   /**
    * Planning: adds a `plan` tool and tells the model to write its steps before acting and revise them
-   * when something fails. The plan is kept on the run across turns.
+   * when something fails. The plan is kept on the run across turns. Default: on when the profile says the
+   * model's thinking cannot be controlled (`reasoningControl: 'none'`), otherwise off.
    */
   readonly planning?: boolean;
   /** Reflection (self-critique → revise) on each final answer; passed to `weaveAgent`. */
@@ -221,7 +240,38 @@ export interface SkillSession {
   turn(ctx: ExecutionContext, input: SkillTurnInput): Promise<SkillTurnOutcome>;
 }
 
-/** The provider request options for a thinking config (exported for hosts that call models directly). */
+/** The typed reasoning request for a thinking config. */
+export function thinkingReasoning(thinking: SkillThinking | undefined): ReasoningRequest | undefined {
+  if (!thinking) return undefined;
+  const summary = thinking.mode !== 'off' && thinking.display === 'summarized' ? { summary: true } : {};
+  if (thinking.mode === 'off') return { mode: 'off' };
+  if (thinking.mode === 'adaptive') return { mode: 'auto', ...(thinking.effort ? { effort: thinking.effort } : {}), ...summary };
+  return { mode: 'on', budgetTokens: thinking.budgetTokens, ...(thinking.effort ? { effort: thinking.effort } : {}), ...summary };
+}
+
+/**
+ * The request options a session sends with every model call: the typed `reasoning`, room for it in `maxTokens`,
+ * and the spec's extra metadata.
+ */
+export function skillModelOptions(thinking: SkillThinking | undefined, maxTokens?: number, extra?: Readonly<Row>): ToolCallingAgentOptions['modelOptions'] {
+  const reasoning = thinkingReasoning(thinking);
+  let tokens = maxTokens;
+  if (thinking && thinking.mode !== 'off') tokens = Math.max(tokens ?? 0, thinking.mode === 'budget' ? thinking.budgetTokens + 4096 : 16000);
+  const hasMeta = extra !== undefined && Object.keys(extra).length > 0;
+  if (!reasoning && !hasMeta && tokens === undefined) return undefined;
+  return { ...(reasoning ? { reasoning } : {}), ...(hasMeta ? { metadata: { ...extra } } : {}), ...(tokens !== undefined ? { maxTokens: tokens } : {}) };
+}
+
+/** The direct tool limit: the spec's, capped at the profile's tool budget (undefined = no limit). */
+export function skillDirectToolLimit(spec: Pick<SkillSessionSpec, 'directToolLimit' | 'profile'>): number | undefined {
+  const limits = [spec.directToolLimit, spec.profile ? agenticOf(spec.profile).toolBudget : undefined].filter((n): n is number => typeof n === 'number' && n > 0);
+  return limits.length > 0 ? Math.min(...limits) : undefined;
+}
+
+/**
+ * The provider request options for a thinking config as provider `metadata` (`thinking`, `reasoningEffort`).
+ * Kept for hosts whose providers still read metadata; sessions now send the typed `reasoning` (`skillModelOptions`).
+ */
 export function thinkingModelOptions(thinking: SkillThinking | undefined, maxTokens?: number, extra?: Readonly<Row>): ToolCallingAgentOptions['modelOptions'] {
   const metadata: Row = { ...(extra ?? {}) };
   let tokens = maxTokens;
@@ -248,6 +298,9 @@ const PLAN_GUIDE = 'Before you act, call plan with the short list of steps you w
  */
 export function weaveSkillSession(opts: SkillSessionOptions): SkillSession {
   const { spec, store } = opts;
+  const model = spec.profile && spec.adapt !== false ? adaptModelForAgent(spec.model, spec.profile, spec.adapt || {}) : spec.model;
+  const planning = spec.planning ?? (spec.profile ? agenticOf(spec.profile).reasoningControl === 'none' : false);
+  const directLimit = skillDirectToolLimit(spec);
   const newId = opts.newId ?? randomUUID;
   const now = opts.now ?? Date.now;
   const leaseMs = opts.leaseMs ?? 120_000;
@@ -315,7 +368,7 @@ export function weaveSkillSession(opts: SkillSessionOptions): SkillSession {
 
   /** The skill's tools as the agent sees them: live, each wrapped to hold writes and record seen values. */
   function sessionRegistry(seenSink: SeenValue[], planSink: { plan?: readonly string[] }): ToolRegistry {
-    const base = spec.tools;
+    const base = spec.tools && spec.deferTools && directLimit !== undefined ? spec.deferTools(spec.tools, directLimit) : spec.tools;
     const wrapped = new WeakMap<Tool, Tool>();
     const before = spec.confirmation?.before ?? ((c: SkillToolCall) => c.tool.schema.requiresApproval === true);
     const after = spec.confirmation?.after;
@@ -341,7 +394,7 @@ export function weaveSkillSession(opts: SkillSessionOptions): SkillSession {
       const t = spec.handoffTargets;
       own.push(createHandoffTool({ allowed: typeof t === 'function' ? t : () => t }));
     }
-    if (spec.planning) {
+    if (planning) {
       own.push(weaveTool<{ steps?: unknown }>({
         name: 'plan',
         description: 'Write or revise your plan: the short ordered list of steps you will take. It is kept across turns.',
@@ -369,7 +422,7 @@ export function weaveSkillSession(opts: SkillSessionOptions): SkillSession {
 
   function systemPrompt(plan: readonly string[] | undefined): string {
     const parts = [spec.instructions.trim(), ASK_GUIDE, WRITE_GUIDE];
-    if (spec.planning) parts.push(PLAN_GUIDE);
+    if (planning) parts.push(PLAN_GUIDE);
     if (plan && plan.length > 0) parts.push(`Your plan so far:\n${plan.map((s, i) => `${i + 1}. ${s}`).join('\n')}`);
     return parts.filter((p) => p !== '').join('\n\n');
   }
@@ -380,14 +433,14 @@ export function weaveSkillSession(opts: SkillSessionOptions): SkillSession {
     const agent = weaveAgent({
       ...spec.agentOptions,
       name: spec.name,
-      model: spec.model,
+      model,
       tools: sessionRegistry(seen, planSink),
       systemPrompt: systemPrompt(run.plan),
       maxSteps: spec.maxSteps ?? 12,
       ...(spec.reflect ? { reflect: spec.reflect } : {}),
       ...(spec.verify ? { verify: spec.verify } : {}),
       ...(spec.contextManagement ? { contextManagement: spec.contextManagement } : {}),
-      ...(() => { const m = thinkingModelOptions(spec.thinking, spec.maxTokens, spec.modelMetadata); return m ? { modelOptions: m } : {}; })(),
+      ...(() => { const m = skillModelOptions(spec.thinking, spec.maxTokens, spec.modelMetadata); return m ? { modelOptions: m } : {}; })(),
     });
 
     let result;

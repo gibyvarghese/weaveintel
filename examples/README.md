@@ -54,6 +54,7 @@ understand what a single package does and how to configure it.
 | `connect-remote.ts` | `@weaveintel/connect` | Remote MCP tools and A2A agent skills (0.3 + 1.0) as pinned, replayable connector calls; drift refusal |
 | `a2a-client-door.ts` | `@weaveintel/a2a` | `weaveA2AClient({ fetch, getHeaders })`: every call through your own door with a rotating credential |
 | `agents-skill-session.ts` | `@weaveintel/agents` | `weaveSkillSession`: a skill run across requests — plan, `ask_person` (typed answer), a write held for confirmation (exact call + digest), run once on the tap; owner check; adaptive thinking passed through |
+| `agents-any-model.ts` | `@weaveintel/agents` + `core`, `skills`, `extraction`, `routing` | One skill on any model: `adaptModelForAgent` (prompted tools with a schema-checked call and one repair, one call per step, structured fallback, reasoning replay, `<think>` stripping); a skill session with `profile` (tool budget via `deferTools`, planning by default); `skillSelectorFromModel` + `chooseSkill({ profile })` clarify instead of guess; `resolveValueTool({ profile })`; routing by `needs.agentic`; `structuredFallbackRequest` / `jsonFromText` |
 
 Run any file with:
 

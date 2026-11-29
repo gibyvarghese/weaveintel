@@ -42,6 +42,9 @@ export {
 } from './model-capability-flags.js';
 export type { ModelCapabilityFlags } from './model-capability-flags.js';
 
+// Agent minimums checked against model profiles (never model names)
+export { agenticShortfall, meetsAgenticNeeds, mergeAgenticNeeds, type AgenticNeeds } from './agentic-needs.js';
+
 // Runtime routing adapter (Phase 2 — Shared Routing Slot)
 export { createRuntimeRoutingAdapter, type RuntimeRoutingAdapterOptions } from './runtime-routing-adapter.js';
 
