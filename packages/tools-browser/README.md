@@ -41,6 +41,25 @@ const tools = createBrowserTools();   // Tool[] ready for a ToolRegistry
   `resolveCredential` fills the secret. Snapshots show password values as `********`.
 - Snapshots, screenshots and fetched pages come back marked `untrusted`.
 
+## Browsing as the person
+
+A browser session works an application with the person's own login, so it sees everything they can do there:
+
+- **Session owners.** Every session belongs to `{ tenantId, personId }` (from the call's `tenantId` and `userId`, or
+  `sessionOwner(ctx)`). A session id used by anyone else, including the same person in another tenant, is refused
+  (`refused: 'not_session_owner'`), by `BrowserPool.require(id, owner)` and again by the tools.
+- **Sealed sign-in state.** `BrowserStateStore` is the port for Playwright storage state per tenant + person + host,
+  with expiry. `createSealedBrowserStateStore({ seal, unseal, kv | runtime })` keeps it sealed with your seal (it
+  refuses to be built without one) and returns nothing once expired. `browser_open` restores the person's state for
+  the host (or their `identityProviderHosts` sessions, so SSO lets them straight in); `browser_save_cookies` saves
+  it and returns only `{ saved, host, expiresAt }`. Cookie values never reach the model.
+- **Sign-in by the person.** `browser_handoff_request` with `kind: 'sign_in'` records a durable handoff
+  (`handoffStore`) for the owner, with a `liveView` URL where the person signs in and does MFA themselves.
+  `browser_handoff_resume` answers `waiting` until the host calls `markHandoffCompleted` (or
+  `completePendingHandoff` in memory), then saves the person's sign-in. The model never types a password.
+- Login and SSO steps are `external-side-effect` (held by `confirmStep`); the allowed hosts are checked after them;
+  pages come back untrusted.
+
 ## What's in the box
 
 | Export | What it does |
@@ -50,7 +69,9 @@ const tools = createBrowserTools();   // Tool[] ready for a ToolRegistry
 | `extractContent`, `scrape`, `parseSitemap` | Structured extraction, scraping, sitemap parsing |
 | `createBrowserTools(options?)` | Fetch/extract/read tools as `UiTool[]` (`allowedHosts`, `fetchPage`) |
 | `createAutomationTools(options?)` | Real-browser click/type/navigate tools (Playwright), with the safety hooks and an injectable `pool` |
-| `createBrowserAuthTools()`, `BrowserAuthProvider` | Logged-in browsing (form/cookie/OAuth/SSO hand-off) |
+| `createBrowserAuthTools(options?)`, `BrowserAuthProvider` | Logged-in browsing (form/cookie/OAuth/SSO, person sign-in handoff), owner-checked |
+| `createSealedBrowserStateStore`, `BrowserStateStore`, `SessionOwner` | Sealed sign-in state per tenant + person + host; session owners |
+| `createDurableBrowserHandoffStore`, `markHandoffCompleted` | Durable handoffs the person completes |
 | `BrowserPool`, `BrowserSession`, `captureSnapshot` | Lower-level session pooling and page snapshots |
 | `isBrowserAutomationAvailable()` | Check whether Playwright is installed before automating |
 

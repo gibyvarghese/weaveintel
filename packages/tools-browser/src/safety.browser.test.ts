@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { weaveContext } from '@weaveintel/core';
-import { BrowserPool, createAutomationTools } from './index.js';
+import { BrowserPool, BrowserSessionOwnerError, createAutomationTools } from './index.js';
 
 const haveBrowser = (() => { try { return existsSync(chromium.executablePath()); } catch { return false; } })();
 const ctx = weaveContext({});
@@ -58,6 +58,29 @@ describe.skipIf(!haveBrowser)('browser tools in a real browser', () => {
       expect(await pool.require(sessionId).page.locator('#pw').inputValue()).toBe('S3cret!');
       expect(filled.content).not.toContain('S3cret!');
       expect(filled.content).toContain('********');
+    } finally {
+      await pool.dispose();
+      server.close();
+    }
+  }, 30000);
+
+  it('the pool refuses a session to anyone but its owner, and starts from the owner\'s saved state', async () => {
+    const cookies: string[] = [];
+    const server = createServer((req, res) => { cookies.push(String(req.headers.cookie ?? '')); res.writeHead(200, { 'content-type': 'text/html' }).end('<p>hi</p>'); }).listen(0, '127.0.0.1');
+    await new Promise((r) => server.once('listening', r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const pool = new BrowserPool({ headless: true });
+    const alice = { tenantId: 't1', personId: 'alice' };
+    try {
+      const { session } = await pool.open(`${base}/`, {
+        owner: alice,
+        storageState: { cookies: [{ name: 'sid', value: 'alice-session', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }], origins: [] },
+      });
+      expect(cookies[0]).toContain('sid=alice-session');
+      expect(pool.require(session.id, alice)).toBe(session);
+      expect(() => pool.require(session.id, { tenantId: 't1', personId: 'bob' })).toThrow(BrowserSessionOwnerError);
+      expect(() => pool.require(session.id, { tenantId: 't2', personId: 'alice' })).toThrow(BrowserSessionOwnerError);
+      expect(() => pool.require(session.id)).toThrow(BrowserSessionOwnerError);
     } finally {
       await pool.dispose();
       server.close();

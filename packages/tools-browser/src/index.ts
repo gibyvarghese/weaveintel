@@ -13,8 +13,24 @@ export { scrape } from './scraper.js';
 export { parseSitemap } from './sitemap.js';
 export { createBrowserTools, type BrowserToolOptions } from './mcp.js';
 export { createAutomationTools, type AutomationToolOptions, type AutomationSessionPool } from './mcp-automation.js';
-export { createBrowserAuthTools, setBrowserAuthProvider, getPendingHandoff, resolvePendingHandoff, listPendingHandoffs } from './mcp-auth.js';
-export type { BrowserAuthProvider } from './mcp-auth.js';
+export { createBrowserAuthTools, setBrowserAuthProvider, getPendingHandoff, resolvePendingHandoff, completePendingHandoff, listPendingHandoffs } from './mcp-auth.js';
+export type { BrowserAuthProvider, BrowserAuthToolOptions } from './mcp-auth.js';
+export {
+  assertSessionOwner,
+  BrowserSessionOwnerError,
+  createSealedBrowserStateStore,
+  ownerFromContext,
+  restoreBrowserState,
+  sameOwner,
+  saveBrowserState,
+  type BrowserStateKey,
+  type BrowserStateStore,
+  type BrowserStorageState,
+  type PersonBrowsingOptions,
+  type SavedBrowserState,
+  type SealedBrowserStateStoreOptions,
+  type SessionOwner,
+} from './person.js';
 export type { BrowserAuthConfig, FormFillAuth, CookieAuth, HeaderAuth, OAuthFlowAuth, SSOPassThroughAuth, WebsiteCredential, HandoffState, HandoffRequest, LoginFormDetection } from './auth-types.js';
 export { BrowserPool, BrowserSession } from './automation.js';
 export { captureSnapshot, detectLoginForm } from './snapshot.js';
@@ -31,4 +47,5 @@ export {
   type DurableBrowserHandoffStore,
   type DurableBrowserHandoffStoreOptions,
   createDurableBrowserHandoffStore,
+  markHandoffCompleted,
 } from './durable-handoff.js';

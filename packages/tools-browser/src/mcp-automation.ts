@@ -33,6 +33,14 @@ import {
   type UiTool,
 } from '@weaveintel/tools/ui-safety';
 import { BrowserPool, type BrowserSession, type OpenOptions } from './automation.js';
+import {
+  assertSessionOwner,
+  BrowserSessionOwnerError,
+  ownerFromContext,
+  restoreBrowserState,
+  type PersonBrowsingOptions,
+  type SessionOwner,
+} from './person.js';
 import type { PageSnapshot } from './snapshot.js';
 
 /* ------------------------------------------------------------------ */
@@ -42,11 +50,12 @@ import type { PageSnapshot } from './snapshot.js';
 /** Where sessions come from. `BrowserPool` is the one this package ships. */
 export interface AutomationSessionPool {
   open(url: string, options?: OpenOptions): Promise<{ session: BrowserSession; snapshot: PageSnapshot }>;
-  require(id: string): BrowserSession;
+  /** The session `id` for `owner`; the tools also check the owner on what comes back. */
+  require(id: string, owner?: SessionOwner): BrowserSession;
   close(id: string): Promise<void>;
 }
 
-export interface AutomationToolOptions extends UiSafetyOptions {
+export interface AutomationToolOptions extends UiSafetyOptions, PersonBrowsingOptions {
   /** The session pool. Default: the shared `BrowserPool.instance()`. */
   readonly pool?: AutomationSessionPool;
 }
@@ -57,6 +66,10 @@ export interface AutomationToolOptions extends UiSafetyOptions {
 
 function ok(data: unknown): ToolOutput { return { content: JSON.stringify(data) }; }
 function err(msg: string): ToolOutput  { return { content: JSON.stringify({ error: msg }), isError: true }; }
+/** A session id from another owner: refused, with nothing about the session in the output. */
+export function ownerRefusal(e: BrowserSessionOwnerError): ToolOutput {
+  return { content: JSON.stringify({ refused: 'not_session_owner', error: e.message }), isError: true, metadata: { refused: 'not_session_owner' } };
+}
 
 function str(inp: ToolInput, key: string): string   { return String(inp.arguments[key] ?? ''); }
 function num(inp: ToolInput, key: string): number | undefined {
@@ -108,9 +121,19 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
   const pool = () => options.pool ?? BrowserPool.instance();
   const allowed = options.allowedHosts;
 
-  /** The page a session is on, or undefined when there is no such session. */
-  const sessionUrl = (inp: ToolInput): string | undefined => {
-    try { return pool().require(str(inp, 'sessionId')).page.url(); } catch { return undefined; }
+  const ownerOf = (ctx: ExecutionContext) => (options.sessionOwner ?? ownerFromContext)(ctx);
+
+  /** The session the call names, for the caller only: a session id from another owner is refused. */
+  const sessionFor = (inp: ToolInput, ctx: ExecutionContext): BrowserSession => {
+    const owner = ownerOf(ctx);
+    const s = pool().require(str(inp, 'sessionId'), owner);
+    assertSessionOwner(s, owner);
+    return s;
+  };
+
+  /** The page a session is on, or undefined when there is no such session (or it is not the caller's). */
+  const sessionUrl = (inp: ToolInput, ctx: ExecutionContext): string | undefined => {
+    try { return sessionFor(inp, ctx).page.url(); } catch { return undefined; }
   };
 
   /** After a step: the page must still be on an allowed host, or it is cleared and the step refused. */
@@ -164,8 +187,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
     defineUiTool(
       {
         schema: { name: spec.name, description: spec.description, parameters: spec.parameters, riskLevel: spec.effect, tags: ['browser'] },
-        describe: (_ctx, inp) => {
-          const url = sessionUrl(inp);
+        describe: (ctx, inp) => {
+          const url = sessionUrl(inp, ctx);
           return { ...spec.describe(inp, url), ...(url ? { url } : {}) };
         },
         async execute(ctx, inp) {
@@ -173,6 +196,7 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
             return await spec.run(inp, ctx);
           } catch (e) {
             if (e instanceof UiSafetyRefusal) throw e;
+            if (e instanceof BrowserSessionOwnerError) return ownerRefusal(e);
             return err((e as Error).message);
           }
         },
@@ -198,12 +222,18 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: (inp) => ({ action: 'open', target: str(inp, 'url'), summary: `Open ${str(inp, 'url')}` }),
-      async run(inp) {
+      async run(inp, ctx) {
         const url = str(inp, 'url');
         assertHostAllowed(url, allowed);
         let opened: Awaited<ReturnType<AutomationSessionPool['open']>>;
         try {
-          opened = await pool().open(url, allowed ? { allowedHosts: allowed } : {});
+          const owner = ownerOf(ctx);
+          const storageState = await restoreBrowserState(options, owner, url);
+          opened = await pool().open(url, {
+            ...(allowed ? { allowedHosts: allowed } : {}),
+            ...(owner ? { owner } : {}),
+            ...(storageState ? { storageState } : {}),
+          });
         } catch (e) { return err(`Failed to open browser: ${(e as Error).message}`); }
         const { session, snapshot } = opened;
         // A redirect is not seen by the navigation guard: check where the page landed.
@@ -226,7 +256,7 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: () => ({ action: 'close', summary: 'Close the browser session' }),
-      async run(inp) {
+      async run(inp, ctx) {
         await pool().close(str(inp, 'sessionId'));
         return ok({ closed: true });
       },
@@ -247,9 +277,9 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: (inp) => ({ action: 'navigate', target: str(inp, 'url'), summary: `Go to ${str(inp, 'url')}` }),
-      async run(inp) {
+      async run(inp, ctx) {
         assertHostAllowed(str(inp, 'url'), allowed);
-        const s = pool().require(str(inp, 'sessionId'));
+        const s = sessionFor(inp, ctx);
         await s.page.goto(str(inp, 'url'), { waitUntil: 'domcontentloaded' });
         await s.settle();
         await ensureAllowed(s);
@@ -268,8 +298,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: (_inp, url) => ({ action: 'back', summary: `Go back from ${url ?? 'the current page'}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         await s.page.goBack({ waitUntil: 'domcontentloaded' });
         await s.settle();
         await ensureAllowed(s);
@@ -288,8 +318,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: (_inp, url) => ({ action: 'forward', summary: `Go forward from ${url ?? 'the current page'}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         await s.page.goForward({ waitUntil: 'domcontentloaded' });
         await s.settle();
         await ensureAllowed(s);
@@ -310,8 +340,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: (_inp, url) => ({ action: 'snapshot', summary: `Read the page${on(url)}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         const snap = await s.snapshot();
         return pageOutput(s, { url: s.page.url(), snapshot: snap.text, elementCount: snap.elements.length });
       },
@@ -327,8 +357,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: (_inp, url) => ({ action: 'screenshot', summary: `Look at the page${on(url)}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         const b64 = await s.screenshot();
         return pageOutput(s, { format: 'png', base64: b64 });
       },
@@ -346,8 +376,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'external-side-effect',
       describe: (inp, url) => ({ action: 'click', target: targetLabel(inp) ?? '?', summary: `Click ${targetLabel(inp) ?? '?'}${on(url)}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         const loc = s.locator(target(inp));
         await loc.click({ timeout: 10_000 });
         await s.settle();
@@ -374,8 +404,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
         const text = str(inp, 'credentialRef') ? `[credential: ${str(inp, 'credentialRef')}]` : str(inp, 'value');
         return { action: 'fill', target: targetLabel(inp) ?? '?', text, summary: `Fill ${targetLabel(inp) ?? '?'} with ${JSON.stringify(text)}${on(url)}` };
       },
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         const loc = s.locator(target(inp));
         const value = await textToType(s, loc, inp);
         await loc.fill(value, { timeout: 10_000 });
@@ -399,8 +429,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'write',
       describe: (inp, url) => ({ action: 'select', target: targetLabel(inp) ?? '?', text: str(inp, 'value'), summary: `Choose ${JSON.stringify(str(inp, 'value'))} in ${targetLabel(inp) ?? '?'}${on(url)}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         const loc = s.locator(target(inp));
         const val = str(inp, 'value');
         // try by value first, fall back to label
@@ -431,8 +461,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
         const text = str(inp, 'credentialRef') ? `[credential: ${str(inp, 'credentialRef')}]` : str(inp, 'value');
         return { action: 'type', target: targetLabel(inp) ?? '?', text, summary: `Type ${JSON.stringify(text)} into ${targetLabel(inp) ?? '?'}${on(url)}` };
       },
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         const loc = s.locator(target(inp));
         const value = await textToType(s, loc, inp);
         await loc.pressSequentially(value, { delay: num(inp, 'delay') ?? 50, timeout: 30_000 });
@@ -453,8 +483,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: (inp, url) => ({ action: 'hover', target: targetLabel(inp) ?? '?', summary: `Hover over ${targetLabel(inp) ?? '?'}${on(url)}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         const loc = s.locator(target(inp));
         await loc.hover({ timeout: 10_000 });
         await s.page.waitForTimeout(500); // let hover effects render
@@ -476,8 +506,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'external-side-effect',
       describe: (inp, url) => ({ action: 'press', target: str(inp, 'key'), summary: `Press ${str(inp, 'key')}${on(url)}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         await s.page.keyboard.press(str(inp, 'key'));
         await s.settle();
         await ensureAllowed(s);
@@ -500,8 +530,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: (inp, url) => ({ action: 'scroll', target: str(inp, 'direction') || 'down', summary: `Scroll ${str(inp, 'direction') || 'down'}${on(url)}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         const dir = str(inp, 'direction') === 'up' ? -1 : 1;
         const px = (num(inp, 'amount') ?? 600) * dir;
         await s.page.mouse.wheel(0, px);
@@ -527,8 +557,8 @@ export function createAutomationTools(options: AutomationToolOptions = {}): UiTo
       },
       effect: 'read-only',
       describe: (_inp, url) => ({ action: 'wait', summary: `Wait${on(url)}` }),
-      async run(inp) {
-        const s = pool().require(str(inp, 'sessionId'));
+      async run(inp, ctx) {
+        const s = sessionFor(inp, ctx);
         const t = num(inp, 'timeout') ?? 10_000;
 
         if (str(inp, 'selector')) {

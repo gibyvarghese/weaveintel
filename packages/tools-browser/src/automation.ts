@@ -9,6 +9,7 @@ import { newUUIDv7 } from '@weaveintel/core';
 import { existsSync } from 'node:fs';
 import { captureSnapshot, type PageSnapshot } from './snapshot.js';
 import { isHostAllowed } from '@weaveintel/tools/ui-safety';
+import { assertSessionOwner, type BrowserStorageState, type SessionOwner } from './person.js';
 import type { BrowserAuthConfig, HandoffState, CookieAuth, HeaderAuth } from './auth-types.js';
 
 /* ------------------------------------------------------------------ */
@@ -27,6 +28,10 @@ export interface BrowserPoolOptions {
 export interface OpenOptions {
   /** Hosts the session's main frame may navigate to (see `isHostAllowed` in `@weaveintel/tools/ui-safety`). */
   allowedHosts?: readonly string[];
+  /** Who the session belongs to. `require` refuses the session id to anyone else. */
+  owner?: SessionOwner;
+  /** Sign-in state to start from (the owner's, restored from a `BrowserStateStore`). */
+  storageState?: BrowserStorageState;
 }
 
 export interface SessionInfo {
@@ -57,9 +62,12 @@ export class BrowserSession {
   readonly createdAt: number;
   lastActivityAt: number;
   handoffState: HandoffState = 'none';
+  /** Who the session belongs to; unset for a session opened without an owner. */
+  readonly owner?: SessionOwner;
 
-  constructor(id: string, browser: Browser, context: BrowserContext, page: Page) {
+  constructor(id: string, browser: Browser, context: BrowserContext, page: Page, owner?: SessionOwner) {
     this.id = id;
+    if (owner) this.owner = { tenantId: owner.tenantId, personId: owner.personId };
     this.browser = browser;
     this.context = context;
     this.page = page;
@@ -200,6 +208,7 @@ export class BrowserPool {
     const context = await browser.newContext({
       viewport: this.opts.viewport,
       userAgent: 'WeaveIntel-Browser/1.0',
+      ...(options.storageState ? { storageState: options.storageState } : {}),
       ...(auth?.method === 'header' ? {
         extraHTTPHeaders: { 'Authorization': (auth as HeaderAuth).authorization },
       } : {}),
@@ -248,7 +257,7 @@ export class BrowserPool {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
 
-    const session = new BrowserSession(id, browser, context, page);
+    const session = new BrowserSession(id, browser, context, page, options.owner);
     this.sessions.set(id, session);
 
     const snapshot = await session.snapshot();
@@ -261,9 +270,12 @@ export class BrowserPool {
     return s;
   }
 
-  require(id: string): BrowserSession {
-    const s = this.get(id);
+  /** The session `id`, for `owner` only: a session owned by someone else (or by no one, when `owner` is set) is refused. */
+  require(id: string, owner?: SessionOwner): BrowserSession {
+    const s = this.sessions.get(id);
     if (!s) throw new Error(`Browser session "${id}" not found. Open a new one with browser.open.`);
+    assertSessionOwner(s, owner);
+    s.touch();
     return s;
   }
 
