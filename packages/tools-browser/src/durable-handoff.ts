@@ -60,3 +60,14 @@ export function createDurableBrowserHandoffStore(
     },
   };
 }
+
+/**
+ * Mark a handoff done, once the person has finished in the live view (signed in, passed MFA). Until then
+ * `browser_handoff_resume` answers `waiting`. Returns false when there is no such handoff.
+ */
+export async function markHandoffCompleted(store: DurableBrowserHandoffStore, taskId: string): Promise<boolean> {
+  const request = await store.get(taskId);
+  if (!request) return false;
+  await store.set(taskId, { ...request, status: 'completed' });
+  return true;
+}

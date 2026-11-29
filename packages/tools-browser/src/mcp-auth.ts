@@ -5,15 +5,36 @@
  * These tools extend the core browser automation with authentication awareness:
  *   • browser_detect_auth  — analyze page for login forms, CAPTCHA, 2FA
  *   • browser_login        — auto-login using stored credentials (form-fill, cookie, header)
- *   • browser_save_cookies — export session cookies for later reuse
- *   • browser_handoff_request — signal that agent is stuck, needs human help
- *   • browser_handoff_resume  — resume after human completes their action
+ *   • browser_save_cookies — save the person's sign-in state, sealed (cookie values never reach the model)
+ *   • browser_handoff_request — the person takes over: signs in / does MFA themselves in a live view, or helps
+ *   • browser_handoff_resume  — resume once the person is done (and save their sign-in)
+ *
+ * Every session belongs to {tenant, person}: a session id from another owner is refused. Steps that submit
+ * (login, SSO) go through `confirmStep`; the allowed hosts are checked after them; pages come back untrusted.
  */
-import type { Tool, ToolInput, ToolOutput, ExecutionContext } from '@weaveintel/core';
+import type { ToolInput, ToolOutput, ExecutionContext } from '@weaveintel/core';
 import { newUUIDv7 } from '@weaveintel/core';
-import { BrowserPool } from './automation.js';
+import {
+  defineUiTool,
+  isHostAllowed,
+  untrustedOutput,
+  type UiEffect,
+  type UiSafetyOptions,
+  type UiTool,
+} from '@weaveintel/tools/ui-safety';
+import { BrowserPool, type BrowserSession } from './automation.js';
 import { detectLoginForm } from './snapshot.js';
 import type { BrowserAuthConfig, FormFillAuth, HandoffRequest, SSOPassThroughAuth } from './auth-types.js';
+import type { DurableBrowserHandoffStore } from './durable-handoff.js';
+import type { AutomationSessionPool } from './mcp-automation.js';
+import { ownerRefusal } from './mcp-automation.js';
+import {
+  assertSessionOwner,
+  BrowserSessionOwnerError,
+  ownerFromContext,
+  saveBrowserState,
+  type PersonBrowsingOptions,
+} from './person.js';
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -23,8 +44,6 @@ function ok(data: unknown): ToolOutput { return { content: JSON.stringify(data) 
 function err(msg: string): ToolOutput  { return { content: JSON.stringify({ error: msg }), isError: true }; }
 
 function str(inp: ToolInput, key: string): string   { return String(inp.arguments[key] ?? ''); }
-
-const pool = () => BrowserPool.instance();
 
 const SESSION_PARAM = { sessionId: { type: 'string' as const, description: 'Session ID returned by browser_open' } };
 
@@ -41,6 +60,25 @@ export function getPendingHandoff(taskId: string): HandoffRequest | undefined {
 export function resolvePendingHandoff(taskId: string): boolean {
   return pendingHandoffs.delete(taskId);
 }
+
+/** Mark an in-memory handoff done (the person finished); `browser_handoff_resume` then proceeds. */
+export function completePendingHandoff(taskId: string): boolean {
+  const request = pendingHandoffs.get(taskId);
+  if (!request) return false;
+  pendingHandoffs.set(taskId, { ...request, status: 'completed' });
+  return true;
+}
+
+/** The module map as a handoff store: the default when no durable store is given. */
+const inMemoryHandoffStore: DurableBrowserHandoffStore = {
+  async set(taskId, request) { pendingHandoffs.set(taskId, request); },
+  async get(taskId) { return pendingHandoffs.get(taskId); },
+  async resolve(taskId) { return pendingHandoffs.delete(taskId); },
+  async list() { return [...pendingHandoffs.values()]; },
+};
+
+/** The handoff a session is waiting on, so a resume after `resolvePendingHandoff` still matches it. */
+const sessionHandoff = new WeakMap<object, string>();
 
 export function listPendingHandoffs(): HandoffRequest[] {
   return [...pendingHandoffs.values()];
@@ -87,12 +125,78 @@ export function setBrowserAuthProvider(provider: BrowserAuthProvider): void {
 /*  Tool definitions                                                   */
 /* ------------------------------------------------------------------ */
 
-export function createBrowserAuthTools(): Tool[] {
+export interface BrowserAuthToolOptions extends UiSafetyOptions, PersonBrowsingOptions {
+  /** The session pool; use the same one as `createAutomationTools`. Default: `BrowserPool.instance()`. */
+  readonly pool?: AutomationSessionPool;
+  /** Where handoffs are kept. Default: in memory (`getPendingHandoff` and friends). */
+  readonly handoffStore?: DurableBrowserHandoffStore;
+  /** A live view of the session for the person to sign in or help in (a screencast URL, say). */
+  readonly liveView?: (session: BrowserSession, request: HandoffRequest) => Promise<string | undefined>;
+  /** The credential provider. Default: the one given to `setBrowserAuthProvider`. */
+  readonly authProvider?: BrowserAuthProvider;
+}
+
+type AuthSpec = {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  effect: UiEffect;
+  summary: (inp: ToolInput) => string;
+  run: (ctx: ExecutionContext, inp: ToolInput) => Promise<ToolOutput>;
+};
+
+export function createBrowserAuthTools(options: BrowserAuthToolOptions = {}): UiTool[] {
+  const pool = () => options.pool ?? BrowserPool.instance();
+  const handoffs = options.handoffStore ?? inMemoryHandoffStore;
+  const authProvider = () => options.authProvider ?? _authProvider;
+  const ownerOf = (ctx: ExecutionContext) => (options.sessionOwner ?? ownerFromContext)(ctx);
+  const sessionFor = (ctx: ExecutionContext, inp: ToolInput): BrowserSession => {
+    const owner = ownerOf(ctx);
+    const s = pool().require(str(inp, 'sessionId'), owner);
+    assertSessionOwner(s, owner);
+    return s;
+  };
+  /** Page content back to the model, marked untrusted; refused if a login or SSO step left the allowed hosts. */
+  const pageOk = async (s: BrowserSession, data: Record<string, unknown>): Promise<ToolOutput> => {
+    const url = s.page.url();
+    if (options.allowedHosts !== undefined && !isHostAllowed(url, options.allowedHosts)) {
+      await s.page.goto('about:blank').catch(() => {});
+      return { content: JSON.stringify({ refused: 'host_not_allowed', error: `refused: the page moved to ${url}, outside the allowed hosts` }), isError: true, metadata: { refused: 'host_not_allowed' } };
+    }
+    return untrustedOutput(data, { source: 'page', url });
+  };
+  const tool = (spec: AuthSpec): UiTool =>
+    defineUiTool(
+      {
+        schema: { name: spec.name, description: spec.description, parameters: spec.parameters, riskLevel: spec.effect, tags: ['browser', 'browser-auth'] },
+        describe: (ctx, inp) => {
+          let url: string | undefined;
+          try { url = sessionFor(ctx, inp).page.url(); } catch { url = undefined; }
+          return { action: spec.name.replace(/^browser_/, ''), ...(url ? { url } : {}), summary: `${spec.summary(inp)}${url ? ` on ${url}` : ''}` };
+        },
+        async execute(ctx, inp) {
+          try {
+            return await spec.run(ctx, inp);
+          } catch (e) {
+            if (e instanceof BrowserSessionOwnerError) return ownerRefusal(e);
+            return err((e as Error).message);
+          }
+        },
+      },
+      options,
+    );
+
+  /** An owner refusal comes back as such; any other error as a plain tool error. */
+  const fail = (e: unknown): ToolOutput => (e instanceof BrowserSessionOwnerError ? ownerRefusal(e) : err((e as Error).message));
+  /** These tools keep their own bodies; they take the effect, the confirmation and the description from here. */
+  const legacy = (effect: UiEffect, summary: string, t: { schema: { name: string; description: string; parameters: Record<string, unknown> }; invoke: (ctx: ExecutionContext, inp: ToolInput) => Promise<ToolOutput> }): UiTool =>
+    tool({ ...t.schema, effect, summary: () => summary, run: (ctx, inp) => t.invoke(ctx, inp) });
+
   return [
 
     /* ==================== Detect Auth ==================== */
 
-    {
+    legacy('read-only', 'Check the page for a sign-in form', {
       schema: {
         name: 'browser_detect_auth',
         description: 'Analyze the current page to detect if it contains a login form, CAPTCHA, 2FA prompt, or OAuth buttons. Returns detection details including element refs for username/password fields. Use this before attempting to log in.',
@@ -102,19 +206,19 @@ export function createBrowserAuthTools(): Tool[] {
           required: ['sessionId'],
         },
       },
-      async invoke(_ctx: ExecutionContext, inp: ToolInput): Promise<ToolOutput> {
+      async invoke(ctx: ExecutionContext, inp: ToolInput): Promise<ToolOutput> {
         try {
-          const session = pool().require(str(inp, 'sessionId'));
+          const session = sessionFor(ctx, inp);
           const snapshot = await session.snapshot();
           const detection = detectLoginForm(snapshot);
-          return ok(detection);
-        } catch (e) { return err((e as Error).message); }
+          return pageOk(session, { ...detection });
+        } catch (e) { return fail(e); }
       },
-    },
+    }),
 
     /* ==================== Login ==================== */
 
-    {
+    legacy('external-side-effect', 'Sign in with the stored credential', {
       schema: {
         name: 'browser_login',
         description: 'Attempt to log into the current page using stored credentials. For form_fill auth: auto-detects or uses provided username/password field refs and submits. For cookie/header auth: credentials are injected at the browser context level. Requires credentials to be stored first via the credential vault. Passwords are never returned in the output.',
@@ -131,17 +235,18 @@ export function createBrowserAuthTools(): Tool[] {
         },
       },
       async invoke(ctx: ExecutionContext, inp: ToolInput): Promise<ToolOutput> {
+        const authP = authProvider();
         try {
-          if (!_authProvider) return err('No credential provider configured. Store credentials first via the admin UI.');
-          const session = pool().require(str(inp, 'sessionId'));
+          if (!authP) return err('No credential provider configured. Store credentials first via the admin UI.');
+          const session = sessionFor(ctx, inp);
           const pageUrl = session.page.url();
 
-          const authConfig = await _authProvider.getCredential(pageUrl, ctx.userId);
+          const authConfig = await authP.getCredential(pageUrl, ctx.userId);
           if (!authConfig) {
             // If no website credential exists, try SSO pass-through by URL provider.
             const inferredProvider = inferProviderFromUrl(pageUrl);
-            if (inferredProvider && _authProvider.getSSOSession) {
-              const ssoSession = await _authProvider.getSSOSession(inferredProvider, ctx.userId);
+            if (inferredProvider && authP.getSSOSession) {
+              const ssoSession = await authP.getSSOSession(inferredProvider, ctx.userId);
               if (ssoSession && ssoSession.cookies.length > 0) {
                 await session.context.addCookies(ssoSession.cookies.map(c => ({
                   name: c.name,
@@ -156,7 +261,7 @@ export function createBrowserAuthTools(): Tool[] {
                 await session.page.reload({ waitUntil: 'domcontentloaded' });
                 await session.settle();
                 const newSnapshot = await session.snapshot();
-                return ok({
+                return pageOk(session, {
                   success: true,
                   postLoginUrl: session.page.url(),
                   authMethod: 'sso_passthrough',
@@ -214,7 +319,7 @@ export function createBrowserAuthTools(): Tool[] {
             // Check if still on login page
             const postDetection = detectLoginForm(newSnapshot);
 
-            return ok({
+            return pageOk(session, {
               success: !postDetection.detected || postDetection.type !== 'login',
               postLoginUrl: session.page.url(),
               authMethod: 'form_fill',
@@ -242,7 +347,7 @@ export function createBrowserAuthTools(): Tool[] {
               await session.settle();
             }
             const newSnapshot = await session.snapshot();
-            return ok({
+            return pageOk(session, {
               success: true,
               postLoginUrl: session.page.url(),
               authMethod: authConfig.method,
@@ -251,138 +356,129 @@ export function createBrowserAuthTools(): Tool[] {
           }
 
           return err(`Auth method '${authConfig.method}' is not yet supported for browser_login. For SSO/OAuth, use browser_sso_login instead.`);
-        } catch (e) { return err((e as Error).message); }
+        } catch (e) { return fail(e); }
       },
-    },
+    }),
 
     /* ==================== Save Cookies ==================== */
 
-    {
-      schema: {
-        name: 'browser_save_cookies',
-        description: 'Export all cookies from the current browser session. Useful for saving an authenticated session to reuse later without re-login. Returns the cookies array (which can be stored in the credential vault).',
-        parameters: {
-          type: 'object',
-          properties: { ...SESSION_PARAM },
-          required: ['sessionId'],
-        },
+    tool({
+      name: 'browser_save_cookies',
+      description: "Save this browser session's sign-in state (cookies and local storage) for the person, sealed, so the next session on this site starts signed in. Returns only that it was saved, for which host and until when; cookie values are never returned.",
+      parameters: {
+        type: 'object',
+        properties: { ...SESSION_PARAM },
+        required: ['sessionId'],
       },
-      async invoke(_ctx: ExecutionContext, inp: ToolInput): Promise<ToolOutput> {
-        try {
-          const session = pool().require(str(inp, 'sessionId'));
-          const cookies = await session.context.cookies();
-          return ok({
-            cookieCount: cookies.length,
-            domains: [...new Set(cookies.map(c => c.domain))],
-            cookies: cookies.map(c => ({
-              name: c.name,
-              value: c.value,
-              domain: c.domain,
-              path: c.path,
-              secure: c.secure,
-              httpOnly: c.httpOnly,
-              sameSite: c.sameSite,
-              expires: c.expires,
-            })),
-          });
-        } catch (e) { return err((e as Error).message); }
+      effect: 'write',
+      summary: () => 'Save the sign-in state, sealed',
+      async run(ctx, inp) {
+        const session = sessionFor(ctx, inp);
+        return ok(await saveBrowserState(options, ownerOf(ctx), session));
       },
-    },
+    }),
 
     /* ==================== Handoff Request ==================== */
 
-    {
-      schema: {
-        name: 'browser_handoff_request',
-        description: 'Request human assistance with the browser session. Use this when you encounter something you cannot handle: CAPTCHA, 2FA verification, complex OAuth flows, or any situation requiring human judgment. The browser session will be paused and the user will be notified with a screenshot and your reason. Wait for the handoff to be resolved before continuing.',
-        parameters: {
-          type: 'object',
-          properties: {
-            ...SESSION_PARAM,
-            reason: { type: 'string', description: 'Why you need human help (e.g. "CAPTCHA detected", "2FA code required", "Cannot identify the correct button")' },
-          },
-          required: ['sessionId', 'reason'],
+    tool({
+      name: 'browser_handoff_request',
+      description: 'Hand the browser to the person. Use kind="sign_in" when the page needs a sign-in, MFA or a one-time code: the person signs in themselves in a live view (never ask for or type a password). Use kind="assist" for anything else a person must do (CAPTCHA, a judgment call). The session pauses; call browser_handoff_resume with the taskId, which answers "waiting" until the person is done.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ...SESSION_PARAM,
+          reason: { type: 'string', description: 'Why the person is needed (e.g. "Sign-in with MFA", "CAPTCHA detected")' },
+          kind: { type: 'string', enum: ['sign_in', 'assist'], description: 'sign_in: the person signs in; assist: anything else (default)' },
         },
+        required: ['sessionId', 'reason'],
       },
-      async invoke(_ctx: ExecutionContext, inp: ToolInput): Promise<ToolOutput> {
-        try {
-          const session = pool().require(str(inp, 'sessionId'));
-          const reason = str(inp, 'reason');
-
-          if (session.handoffState !== 'none') {
-            return err(`Session already has a pending handoff (state: ${session.handoffState}).`);
-          }
-
-          // Take screenshot for user context
-          const screenshot = await session.screenshot();
-          const taskId = newUUIDv7();
-
-          session.handoffState = 'pending';
-
-          const request: HandoffRequest = {
-            taskId,
-            sessionId: session.id,
-            reason,
-            screenshot,
-            pageUrl: session.page.url(),
-            createdAt: new Date().toISOString(),
-          };
-
-          pendingHandoffs.set(taskId, request);
-
-          // Notify app layer
-          _authProvider?.onHandoffRequest?.(request);
-
-          return ok({
-            taskId,
-            status: 'pending',
-            message: `Handoff requested. The user has been notified. Reason: ${reason}. Wait for the user to complete the action, then call browser_handoff_resume with this taskId.`,
-          });
-        } catch (e) { return err((e as Error).message); }
+      effect: 'read-only',
+      summary: () => 'Hand the browser to the person',
+      async run(ctx, inp) {
+        const session = sessionFor(ctx, inp);
+        const reason = str(inp, 'reason');
+        if (session.handoffState !== 'none') {
+          return err(`Session already has a pending handoff (state: ${session.handoffState}).`);
+        }
+        const owner = ownerOf(ctx);
+        const taskId = newUUIDv7();
+        const request: HandoffRequest = {
+          taskId,
+          sessionId: session.id,
+          reason,
+          kind: str(inp, 'kind') === 'sign_in' ? 'sign_in' : 'assist',
+          status: 'pending',
+          // For the person's view of the handoff only; never returned to the model.
+          screenshot: await session.screenshot(),
+          pageUrl: session.page.url(),
+          createdAt: new Date().toISOString(),
+          ...(owner ? { tenantId: owner.tenantId, personId: owner.personId } : {}),
+        };
+        const live = await options.liveView?.(session, request);
+        if (live) request.liveViewUrl = live;
+        session.handoffState = 'pending';
+        sessionHandoff.set(session, taskId);
+        await handoffs.set(taskId, request);
+        authProvider()?.onHandoffRequest?.(request);
+        return ok({
+          taskId,
+          status: 'pending',
+          kind: request.kind,
+          message: `The person has been asked to ${request.kind === 'sign_in' ? 'sign in' : 'help'}${live ? ' in a live view' : ''}. Reason: ${reason}. Call browser_handoff_resume with this taskId; it answers "waiting" until they are done.`,
+        });
       },
-    },
+    }),
 
     /* ==================== Handoff Resume ==================== */
 
-    {
-      schema: {
-        name: 'browser_handoff_resume',
-        description: 'Resume control of a browser session after human assistance. Call this after the user has completed their action (e.g. solved CAPTCHA, entered 2FA code). Returns a fresh page snapshot showing the current state.',
-        parameters: {
-          type: 'object',
-          properties: {
-            ...SESSION_PARAM,
-            taskId: { type: 'string', description: 'The taskId returned by browser_handoff_request' },
-          },
-          required: ['sessionId', 'taskId'],
+    tool({
+      name: 'browser_handoff_resume',
+      description: 'Take the browser back after the person is done (signed in, passed MFA, solved a CAPTCHA). Answers "waiting" while they are not done yet. After a sign-in the sign-in state is saved for next time. Returns a fresh page snapshot (untrusted page content).',
+      parameters: {
+        type: 'object',
+        properties: {
+          ...SESSION_PARAM,
+          taskId: { type: 'string', description: 'The taskId returned by browser_handoff_request' },
         },
+        required: ['sessionId', 'taskId'],
       },
-      async invoke(_ctx: ExecutionContext, inp: ToolInput): Promise<ToolOutput> {
-        try {
-          const session = pool().require(str(inp, 'sessionId'));
-          const taskId = str(inp, 'taskId');
+      effect: 'read-only',
+      summary: () => 'Take the browser back from the person',
+      async run(ctx, inp) {
+        const session = sessionFor(ctx, inp);
+        const taskId = str(inp, 'taskId');
+        const owner = ownerOf(ctx);
+        const request = await handoffs.get(taskId);
+        if (request) {
+          if (request.sessionId !== session.id) return err(`Handoff ${taskId} is for another browser session.`);
+          const requestOwner = request.tenantId && request.personId ? { tenantId: request.tenantId, personId: request.personId } : undefined;
+          assertSessionOwner({ id: session.id, ...(requestOwner ? { owner: requestOwner } : {}) }, owner);
+          if (request.status === 'pending') return ok({ status: 'waiting', taskId, message: 'The person is not done yet. Wait, then call browser_handoff_resume again.' });
+        } else if (sessionHandoff.get(session) !== taskId) {
+          // Not in the store and not this session's handoff: a taskId that was never issued here.
+          return err(`No handoff ${taskId} for this browser session.`);
+        }
 
-          // Clean up handoff state
-          pendingHandoffs.delete(taskId);
-          session.handoffState = 'none';
-          session.touch();
+        await handoffs.resolve(taskId);
+        sessionHandoff.delete(session);
+        session.handoffState = 'none';
+        session.touch();
+        await session.settle();
 
-          // Wait for any pending navigations
-          await session.settle();
-          const snapshot = await session.snapshot();
-
-          return ok({
-            status: 'resumed',
-            pageUrl: session.page.url(),
-            snapshot: snapshot.text,
-          });
-        } catch (e) { return err((e as Error).message); }
+        // After a sign-in, keep the person's sign-in state for next time (sealed; nothing returned).
+        let signInSaved = false;
+        if (request?.kind === 'sign_in' && options.stateStore && owner) {
+          await saveBrowserState(options, owner, session);
+          signInSaved = true;
+        }
+        const snapshot = await session.snapshot();
+        return pageOk(session, { status: 'resumed', signInSaved, pageUrl: session.page.url(), snapshot: snapshot.text });
       },
-    },
+    }),
 
     /* ==================== SSO Login ==================== */
 
-    {
+    legacy('external-side-effect', 'Sign in through the identity provider', {
       schema: {
         name: 'browser_sso_login',
         description: 'Attempt SSO/OAuth login on the current page using a linked identity provider session (Google, GitHub, Microsoft, etc.). Injects the IdP session cookies, then clicks the matching SSO button. The OAuth redirect should complete automatically since the user is already "signed in" to the IdP. If no linked session exists for the detected IdP, returns an error suggesting browser_capture_sso.',
@@ -397,9 +493,10 @@ export function createBrowserAuthTools(): Tool[] {
         },
       },
       async invoke(ctx: ExecutionContext, inp: ToolInput): Promise<ToolOutput> {
+        const authP = authProvider();
         try {
-          if (!_authProvider?.getSSOSession) return err('SSO pass-through not configured. Link an identity provider session first via the admin UI or browser_capture_sso.');
-          const session = pool().require(str(inp, 'sessionId'));
+          if (!authP?.getSSOSession) return err('SSO pass-through not configured. Link an identity provider session first via the admin UI or browser_capture_sso.');
+          const session = sessionFor(ctx, inp);
           let provider = str(inp, 'provider').toLowerCase();
 
           // Auto-detect OAuth provider from page if not specified
@@ -417,7 +514,7 @@ export function createBrowserAuthTools(): Tool[] {
           }
 
           // Look up the linked SSO session
-          const ssoSession = await _authProvider.getSSOSession(provider, ctx.userId);
+          const ssoSession = await authP.getSSOSession(provider, ctx.userId);
           if (!ssoSession) {
             return err(`No linked ${provider} session found. Use browser_capture_sso after completing a manual ${provider} login to capture the session for future SSO pass-through.`);
           }
@@ -466,7 +563,7 @@ export function createBrowserAuthTools(): Tool[] {
           const postDetection = detectLoginForm(newSnapshot);
           const success = !postDetection.detected || postDetection.type !== 'login';
 
-          return ok({
+          return pageOk(session, {
             success,
             provider,
             postLoginUrl: session.page.url(),
@@ -475,13 +572,13 @@ export function createBrowserAuthTools(): Tool[] {
             snapshot: newSnapshot.text,
             ...(success ? {} : { hint: 'SSO redirect may have required re-authentication. Try browser_capture_sso to refresh the IdP session, or use browser_handoff_request for human assistance.' }),
           });
-        } catch (e) { return err((e as Error).message); }
+        } catch (e) { return fail(e); }
       },
-    },
+    }),
 
     /* ==================== Capture SSO Session ==================== */
 
-    {
+    legacy('write', 'Save the identity-provider session', {
       schema: {
         name: 'browser_capture_sso',
         description: 'Capture the current browser\'s identity provider session cookies for SSO pass-through reuse. Call this AFTER a successful login to an identity provider (Google, GitHub, Microsoft, etc.) — either via manual login or HITL handoff. The captured cookies will be stored in the vault so future SSO/OAuth logins to any site using this provider complete automatically.',
@@ -496,9 +593,10 @@ export function createBrowserAuthTools(): Tool[] {
         },
       },
       async invoke(ctx: ExecutionContext, inp: ToolInput): Promise<ToolOutput> {
+        const authP = authProvider();
         try {
-          if (!_authProvider?.saveSSOSession) return err('SSO session storage not configured.');
-          const session = pool().require(str(inp, 'sessionId'));
+          if (!authP?.saveSSOSession) return err('SSO session storage not configured.');
+          const session = sessionFor(ctx, inp);
           const provider = str(inp, 'provider').toLowerCase();
           const email = str(inp, 'email') || undefined;
           if (!ctx.userId) return err('No authenticated user context available to save SSO session.');
@@ -543,7 +641,7 @@ export function createBrowserAuthTools(): Tool[] {
             })),
           };
 
-          await _authProvider.saveSSOSession(ssoAuth, ctx.userId);
+          await authP.saveSSOSession(ssoAuth, ctx.userId);
 
           return ok({
             success: true,
@@ -553,9 +651,9 @@ export function createBrowserAuthTools(): Tool[] {
             domains: [...new Set(idpCookies.map(c => c.domain))],
             message: `${provider} session captured with ${idpCookies.length} cookies. Future SSO logins using "${provider}" will be automatic.`,
           });
-        } catch (e) { return err((e as Error).message); }
+        } catch (e) { return fail(e); }
       },
-    },
+    }),
 
   ];
 }
