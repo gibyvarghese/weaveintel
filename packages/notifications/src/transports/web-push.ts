@@ -179,13 +179,23 @@ function defaultHttp(): PushHttp {
   };
 }
 
+/** A VAPID contact: `mailto:` with an address, or an `https:` address, with no spaces. Linear, no regex. */
+function isContactAddress(subject: string): boolean {
+  if (subject.length === 0 || subject.length > 2048 || /\s/.test(subject)) return false;
+  if (subject.startsWith('mailto:')) {
+    const at = subject.indexOf('@', 'mailto:'.length);
+    return at > 'mailto:'.length && at < subject.length - 1;
+  }
+  return subject.startsWith('https://') && subject.length > 'https://'.length;
+}
+
 /**
  * A push transport for browser push with VAPID. Use it with `createPushChannel({ transport, render })`; the channel's
  * `render` still decides what the push carries.
  */
 export function createWebPushTransport(opts: WebPushTransportOptions): PushTransport {
   const subject = providerSetting('web_push', opts.settings, 'subject');
-  if (!/^(mailto:\S+@\S+|https:\/\/\S+)$/.test(subject)) throw new TransportError('settings', 'Browser push needs a contact: a mailto: or https: address.');
+  if (!isContactAddress(subject)) throw new TransportError('settings', 'Browser push needs a contact: a mailto: or https: address.');
   vapidKey(opts.credential); // refuse a bad key pair at set-up
   const ttl = Math.max(0, Math.min(2_419_200, Number(providerSetting('web_push', opts.settings, 'ttl')) || 0));
   const urgency = providerSetting('web_push', opts.settings, 'urgency');

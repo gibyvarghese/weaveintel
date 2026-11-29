@@ -78,7 +78,11 @@ export function jsonOf(body: string): Record<string, unknown> | undefined {
 }
 
 /** Trim a trailing slash from a base address. */
-export const base = (url: string): string => url.replace(/\/+$/, '');
+export function base(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47 /* '/' */) end--;
+  return url.slice(0, end);
+}
 
 /** A form body (application/x-www-form-urlencoded). */
 export function formBody(fields: ReadonlyArray<readonly [string, string]>): string {

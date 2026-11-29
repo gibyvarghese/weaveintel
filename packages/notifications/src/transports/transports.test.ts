@@ -17,10 +17,12 @@ import {
   encodeHeaderWord,
   encryptPushPayload,
   generateVapidKeys,
+  parseAddress,
   transportFromConfig,
   type SmtpConnect,
   type SmtpSocket,
 } from './index.js';
+import { base } from './http.js';
 
 const ctx = weaveContext({ tenantId: 't1' });
 const msg: NotificationMessage = { id: 'm1', title: 'Assigned to you', body: 'INC0042 is yours', deepLink: 'https://app.example.com/inc/42' } as NotificationMessage;
@@ -380,5 +382,24 @@ describe('transports from channel rows', () => {
     expect(() => transportFromConfig({ provider: 'smtp', settings: { host: 'h' } }, { credential: basic('u', 'p') })).toThrow(/connector/);
     expect(() => transportFromConfig({ provider: 'sendgrid' }, { credential: bearer('k') })).toThrow(/outbound door/);
     if (email.channel === 'email') expect((await email.transport.send(ctx, { to: 'a@b.co', from: 'x@y.co', subject: 's', text: 't' })).providerId).toBe('sg-9');
+  });
+});
+
+describe('input parsing stays linear on hostile input', () => {
+  it('parses addresses, trims base addresses and checks push contacts without slow patterns', () => {
+    expect(parseAddress('Service desk <desk@example.com>')).toEqual({ email: 'desk@example.com', name: 'Service desk' });
+    expect(parseAddress(' "Ann Lee" <ann@example.com> ')).toEqual({ email: 'ann@example.com', name: 'Ann Lee' });
+    expect(parseAddress('<only@example.com>')).toEqual({ email: 'only@example.com' });
+    expect(parseAddress('plain@example.com')).toEqual({ email: 'plain@example.com' });
+    expect(base('https://api.example.com///')).toBe('https://api.example.com');
+    const started = Date.now();
+    parseAddress('\t'.repeat(100_000) + '<');
+    expect(base('/'.repeat(100_000) + 'x')).toHaveLength(100_001);
+    const keys = generateVapidKeys();
+    const cred = { secrets: { private_key: keys.privateKey }, settings: { public_key: keys.publicKey } };
+    expect(() => createWebPushTransport({ credential: cred, settings: { subject: 'mailto:' + '!@'.repeat(50_000) } })).toThrow(/contact/);
+    expect(() => createWebPushTransport({ credential: cred, settings: { subject: 'mailto:@example.com' } })).toThrow(/contact/);
+    expect(() => createWebPushTransport({ credential: cred, settings: { subject: 'https://ops.example.com/contact' } })).not.toThrow();
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });

@@ -21,9 +21,17 @@ export interface HttpEmailTransportOptions extends HttpTransportDeps {
 
 /** Split `"Name <a@b.c>"` into its parts. */
 export function parseAddress(raw: string): { email: string; name?: string } {
-  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(raw);
-  if (m && m[2]) return { email: m[2].trim(), ...(m[1]?.trim() ? { name: m[1].trim() } : {}) };
-  return { email: raw.trim() };
+  const s = raw.trim();
+  const open = s.lastIndexOf('<');
+  if (open >= 0 && s.endsWith('>')) {
+    const email = s.slice(open + 1, -1).trim();
+    let name = s.slice(0, open).trim();
+    if (name.startsWith('"')) name = name.slice(1);
+    if (name.endsWith('"')) name = name.slice(0, -1);
+    name = name.trim();
+    if (email && !email.includes('>') && !name.includes('"') && !name.includes('<')) return { email, ...(name ? { name } : {}) };
+  }
+  return { email: s };
 }
 
 /** For a key or token credential, the provider decides which header the key goes in. */
