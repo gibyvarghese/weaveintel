@@ -1,5 +1,29 @@
 # @weaveintel/provider-google
 
+## 0.2.0
+
+### Minor Changes
+
+- adc6816: Typed reasoning and Gemini thought signatures round-tripped.
+  - `request.reasoning` → `generationConfig.thinkingConfig`: `thinkingBudget` (2.5; `-1` for auto, the row's floor for off) or `thinkingLevel` (3.x), `includeThoughts` for summaries. `geminiThinkingConfig` is exported.
+  - `thoughtSignature` is captured on the part that carried it (a functionCall part gets `ref` = its tool call id) and sent back on that same part; text-part signatures go back on the first text part. Works in `weaveGoogleModel` and in the Gemini / Vertex registry adapters (`googleChatBody(request, modelId)`).
+  - Model rows declare thinking style and `agentic`; `googleCapabilityProfile`.
+
+### Patch Changes
+
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [adc6816]
+- Updated dependencies [d20ceb5]
+- Updated dependencies [9345001]
+- Updated dependencies [5cbd10d]
+  - @weaveintel/core@0.4.0
+  - @weaveintel/provider-registry@0.2.0
+  - @weaveintel/tools@0.3.0
+  - @weaveintel/resilience@0.1.4
+
 ## 0.1.4
 
 ### Patch Changes

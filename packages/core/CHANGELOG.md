@@ -1,5 +1,28 @@
 # @weaveintel/core
 
+## 0.4.0
+
+### Minor Changes
+
+- adc6816: The conformance probe measures the agent part of a profile, and a streaming `<think>` filter.
+  - `probeModelProfile` now runs agent cases (fixed, harmless inputs): an unforced native tool call, a forced tool call, two tools in one step, and a two-step tool call with reasoning on where the first step's reasoning is handed back. The result is `profile.agentic` (`toolCalling`, `forcedToolChoice`, `parallelToolCalls`, `structured`, `reasoningReplay`); what cannot be measured comes from `declaredAgentic`. Evidence rows use the new `AgentProbeCase` names; `skipAgentic` turns the cases off. `PROBE_TOOL_VALUE` is exported.
+  - `createThinkTagFilter`: split `<think>...</think>` out of a stream whose tags are cut across pieces (`startInThink` for templates that open the block themselves).
+
+- 634d6ab: Reasoning parts and the agent part of a model profile, so one agent runs on any model.
+  - `Message.reasoning` / `ModelResponse.reasoningParts` / `StreamChunk.reasoningPart`: a model's reasoning as opaque `ReasoningPart`s (text, signed, redacted, encrypted), carried back unchanged to providers that sign it.
+  - `ModelRequest.reasoning` (`off` / `auto` / `on`, effort, budget) and `ModelRequest.parallelToolCalls`: typed, provider-neutral controls.
+  - `ModelCapabilityProfile.agentic` (`AgenticProfile`): native or prompted tool calling, parallel calls, forced choice, tool budget, structured answers, reasoning control and replay, inline `<think>` tags, prompt cache, server tools, a measured agent grade. Fails closed to `WEAKEST_AGENT`.
+  - Helpers: `agenticOf`, `replayableReasoning`, `splitThinkTags`.
+
+- 6820dc8: Structured answers on any model: `structuredFallbackRequest` (a JSON-schema request downgraded to JSON mode or a prompted fenced block, the schema written into the system prompt), `structuredInstruction`, `withSystemText`, `jsonFromText` (JSON read out of fences, sentences and `<think>` text) and the typed `StructuredAnswerError` / `isStructuredAnswerError`.
+- d20ceb5: Strict structured answers and strict tools on OpenAI-compatible servers send a schema strict mode accepts. `toStrictSchema`, `dropAddedNulls` and `readStrictAnswer` move to `@weaveintel/core` (still exported by `@weaveintel/provider-openai`); the registry's OpenAI-compatible adapter sends strict schemas through them and reads answers and tool arguments back as the caller's schema meant them.
+
+### Patch Changes
+
+- 65997db: Reading a model's text no longer risks polynomial time on hostile output. `splitThinkTags` and the fenced-block reads
+  in `jsonFromText` and `readPromptedReply` scan linearly instead of using lazy regexes. Results are unchanged. New
+  `fencedBlocks(text, lang?, limit?)` in core returns the bodies of fenced blocks.
+
 ## 0.3.1
 
 ### Patch Changes

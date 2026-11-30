@@ -1,5 +1,21 @@
 # @weaveintel/routing
 
+## 0.2.0
+
+### Minor Changes
+
+- 6820dc8: Route by agent minimums from model profiles: `RouteNeeds.agentic` (native tool calling, JSON schema, thinking on request, signed replay, tool budget, agent grade, server tools) drops a target with `agentic_shortfall` (no agent profile = the weakest agent); `SmartModelRouter.route({ agentic })` filters candidates the same way and never falls back to one that lacks them. `agenticShortfall`, `meetsAgenticNeeds`, `mergeAgenticNeeds`. `getModelCapabilityFlags`, `getModelContextWindowK` and `getModelMaxOutputK` take an optional profile whose data wins over the seed name lists.
+
+### Patch Changes
+
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [d20ceb5]
+  - @weaveintel/core@0.4.0
+  - @weaveintel/resilience@0.1.4
+
 ## 0.1.4
 
 ### Patch Changes
