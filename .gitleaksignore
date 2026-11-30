@@ -12,3 +12,6 @@
 # @weaveintel/connect Standard Webhooks test: the signing secret is the published example from the Standard
 # Webhooks v1 specification's test vector, used to prove signatures match the spec byte for byte.
 1089de6a243d355fd677e6a853bc2b9f2308e76f:packages/connect/src/standard-webhooks.test.ts:generic-api-key:7
+# @weaveintel/notifications Web Push test: the keys are the published worked example from RFC 8291 section 5,
+# used to prove the encryption matches the spec byte for byte.
+f0f28dcdf98beb6f2dc6869288fac940090cf8d6:packages/notifications/src/transports/transports.test.ts:generic-api-key:307
