@@ -28,6 +28,7 @@ import { weaveCapabilities, normalizeError, deadlineSignal } from '@weaveintel/c
 import { weaveRegisterModel } from '@weaveintel/core/models';
 
 import type { AnthropicProviderOptions } from './shared.js';
+import { learnRefusal, refusedSettings, sanitizeOutputSchema, stripRefused } from './anthropic-compat.js';
 import {
   DEFAULT_BASE_URL,
   resolveApiKey,
@@ -44,8 +45,11 @@ import {
   applySystemCacheControl,
   parseResponse,
   parseStreamEvent,
+  createAnthropicStreamState,
 } from './anthropic-format.js';
+import { applyParallelToolCalls, applyReasoning } from './anthropic-reasoning.js';
 import {
+  resolveAnthropicModelMetadata,
   determineCapabilities,
   getContextWindow,
   getMaxOutputTokens,
@@ -88,6 +92,7 @@ export function weaveAnthropicModel(
   const opts = providerOptions ?? {};
   const baseUrl = opts.baseUrl ?? DEFAULT_BASE_URL;
   const caps = weaveCapabilities(...determineCapabilities(modelId));
+  const row = resolveAnthropicModelMetadata(modelId);
 
   const info: ModelInfo = {
     provider: 'anthropic',
@@ -137,7 +142,6 @@ export function weaveAnthropicModel(
       if (meta.topK != null) body['top_k'] = meta.topK;
       if (request.stop) body['stop_sequences'] = request.stop;
 
-      if (meta.thinking) body['thinking'] = meta.thinking;
       if (meta.citations) body['citations'] = meta.citations;
       // Note: prompt caching is applied to the system content block above (the
       // only effective placement) — a top-level `cache_control` is ignored by
@@ -148,11 +152,14 @@ export function weaveAnthropicModel(
           body['output_config'] = {
             format: {
               type: 'json_schema',
-              schema: request.responseFormat.schema,
+              schema: sanitizeOutputSchema(request.responseFormat.schema),
             },
           };
         }
       }
+      // Typed reasoning (or the older metadata.thinking) and the parallel-tool switch.
+      applyReasoning(body, request, meta.thinking, row);
+      applyParallelToolCalls(body, request);
 
       if (meta && (request.metadata as Record<string, unknown>)?.['userId']) {
         body['metadata'] = { user_id: (request.metadata as Record<string, unknown>)['userId'] };
@@ -160,11 +167,17 @@ export function weaveAnthropicModel(
 
       const signal = deadlineSignal(ctx);
 
+      stripRefused(body, refusedSettings(modelId));
       try {
-        const raw = (await anthropicRequest(
-          baseUrl, '/v1/messages', body, headers, signal,
-        )) as Record<string, unknown>;
-        return parseResponse(raw);
+        let raw: Record<string, unknown>;
+        try {
+          raw = (await anthropicRequest(baseUrl, '/v1/messages', body, headers, signal)) as Record<string, unknown>;
+        } catch (err) {
+          // A model that refuses a sampling setting or a forced tool: send once more without it, and remember.
+          if (!learnRefusal(modelId, body, err)) throw err;
+          raw = (await anthropicRequest(baseUrl, '/v1/messages', body, headers, signal)) as Record<string, unknown>;
+        }
+        return parseResponse(raw, modelId);
       } catch (err) {
         throw normalizeError(err, 'anthropic');
       }
@@ -200,15 +213,29 @@ export function weaveAnthropicModel(
       if (request.topP != null) body['top_p'] = request.topP;
       if (meta.topK != null) body['top_k'] = meta.topK;
       if (request.stop) body['stop_sequences'] = request.stop;
-      if (meta.thinking) body['thinking'] = meta.thinking;
       if (meta.citations) body['citations'] = meta.citations;
       // Prompt caching applied to the system block above (effective placement).
+      applyReasoning(body, request, meta.thinking, row);
+      applyParallelToolCalls(body, request);
 
       const signal = deadlineSignal(ctx);
 
+      stripRefused(body, refusedSettings(modelId));
+
       return (async function* (): AsyncIterable<StreamChunk> {
-        for await (const evt of anthropicStreamRequest(baseUrl, '/v1/messages', body, headers, signal)) {
-          yield* parseStreamEvent(evt);
+        const state = createAnthropicStreamState(modelId);
+        let started = false;
+        try {
+          for await (const evt of anthropicStreamRequest(baseUrl, '/v1/messages', body, headers, signal)) {
+            started = true;
+            yield* parseStreamEvent(evt, state);
+          }
+        } catch (err) {
+          // Refused before anything streamed: send once more without the refused setting, and remember.
+          if (started || !learnRefusal(modelId, body, err)) throw err;
+          for await (const evt of anthropicStreamRequest(baseUrl, '/v1/messages', body, headers, signal)) {
+            yield* parseStreamEvent(evt, state);
+          }
         }
       })();
     },

@@ -28,6 +28,7 @@ import { WeaveIntelError } from './errors.js';
 import type { ExecutionContext } from './context.js';
 import type {
   ContentPart,
+  ReasoningPart,
   EmbeddingModel,
   EmbeddingVector,
   ModelInfo,
@@ -69,10 +70,13 @@ function normaliseMime(mimeType: string | undefined): string {
 
 // ─── The profile ─────────────────────────────────────────────
 
+/** The agent cases the conformance probe measures. */
+export type AgentProbeCase = 'agent:native_tools' | 'agent:forced_tool' | 'agent:parallel_tools' | 'agent:reasoning_replay';
+
 /** One observation made by a conformance probe. */
 export interface ProbeEvidence {
-  /** The feature checked, or `chat` for the plain round trip every other check depends on. */
-  readonly feature: ModelFeature | 'chat';
+  /** The feature checked, `chat` for the plain round trip every other check depends on, or an agent case. */
+  readonly feature: ModelFeature | 'chat' | AgentProbeCase;
   readonly ok: boolean;
   /** One plain sentence: what was sent and what came back (never a secret, never the whole reply). */
   readonly note: string;
@@ -112,6 +116,185 @@ export interface ModelCapabilityProfile {
   /** ISO time of the measurement, for `measured`. */
   readonly measuredAt?: string;
   readonly evidence?: readonly ProbeEvidence[];
+  /** How the model behaves as an agent. Absent = unknown: treated as the weakest agent (prompted tools, one call, no reasoning). */
+  readonly agentic?: AgenticProfile;
+}
+
+/**
+ * What a model can do as an agent. Fail closed: anything absent is the weakest value.
+ * The runtime adapts to this (a prompted tool protocol, one call per step, a validated structured fallback, the
+ * right reasoning wire) so the same skill runs on any model; the safety checks never depend on it.
+ */
+export interface AgenticProfile {
+  /** `native`: the API takes tool definitions; `prompted`: tools must be described in the prompt; `none`: no tools at all. */
+  readonly toolCalling: 'native' | 'prompted' | 'none';
+  readonly parallelToolCalls?: boolean;
+  /** Can be forced to call a tool (`required` or a named tool). */
+  readonly forcedToolChoice?: boolean;
+  /** The most tools it handles well in one request; the runtime offers no more directly (beyond this, `find_tools`). */
+  readonly toolBudget?: number;
+  readonly structured: 'json_schema' | 'json_object' | 'prompted';
+  /** How thinking is controlled: not at all, adaptive, a token budget, an effort level, or always on (cannot be turned off). */
+  readonly reasoningControl: 'none' | 'adaptive' | 'budget' | 'effort' | 'always';
+  /** What must happen to earlier reasoning: `signed` = must be sent back unchanged; `drop` = must not be sent back; `none` = nothing returned. */
+  readonly reasoningReplay: 'signed' | 'drop' | 'none';
+  /** Thinking arrives inside the text as `<think>...</think>` (many open-weight reasoners) and must be stripped. */
+  readonly inlineThinkTags?: boolean;
+  readonly promptCache?: 'explicit' | 'automatic' | 'none';
+  /** Tools the provider runs itself. */
+  readonly serverTools?: readonly ('web_search' | 'computer_use' | 'code_execution')[];
+  /** A measured 0..1 score from the probe's agent mini-suite (right tool, valid arguments, asks rather than guesses). */
+  readonly agentGrade?: number;
+}
+
+/** The weakest agent: what the runtime assumes when nothing is known. */
+export const WEAKEST_AGENT: AgenticProfile = {
+  toolCalling: 'prompted',
+  parallelToolCalls: false,
+  forcedToolChoice: false,
+  toolBudget: 5,
+  structured: 'prompted',
+  reasoningControl: 'none',
+  reasoningReplay: 'none',
+  promptCache: 'none',
+};
+
+/** The agent part of a profile, with every absent value filled with the weakest one. */
+export function agenticOf(profile: Pick<ModelCapabilityProfile, 'agentic'> | undefined): Required<Omit<AgenticProfile, 'agentGrade' | 'serverTools'>> & Pick<AgenticProfile, 'agentGrade' | 'serverTools'> {
+  const a = profile?.agentic;
+  return {
+    toolCalling: a?.toolCalling ?? WEAKEST_AGENT.toolCalling,
+    parallelToolCalls: a?.parallelToolCalls ?? false,
+    forcedToolChoice: a?.forcedToolChoice ?? false,
+    toolBudget: a?.toolBudget ?? WEAKEST_AGENT.toolBudget!,
+    structured: a?.structured ?? WEAKEST_AGENT.structured,
+    reasoningControl: a?.reasoningControl ?? 'none',
+    reasoningReplay: a?.reasoningReplay ?? 'none',
+    inlineThinkTags: a?.inlineThinkTags ?? false,
+    promptCache: a?.promptCache ?? 'none',
+    ...(a?.serverTools ? { serverTools: a.serverTools } : {}),
+    ...(a?.agentGrade !== undefined ? { agentGrade: a.agentGrade } : {}),
+  };
+}
+
+/** The reasoning parts a provider may be handed back: same provider (and model when the part names one), and only when the model's replay is `signed`. */
+export function replayableReasoning(
+  parts: readonly ReasoningPart[] | undefined,
+  provider: string,
+  model: string,
+  replay: AgenticProfile['reasoningReplay'],
+): ReasoningPart[] {
+  if (replay !== 'signed' || !parts) return [];
+  return parts.filter((p) => p.provider === provider && (p.model === undefined || p.model === model));
+}
+
+/** Text with `<think>...</think>` blocks removed, and the thinking they held (an unclosed block at the start counts too). */
+export function splitThinkTags(text: string): { text: string; thinking: string } {
+  const thoughts: string[] = [];
+  // A linear scan, not a lazy regex: model output is untrusted, and `<think>` repeated with no close would make a regex
+  // rescan the rest of the text from every one of them (polynomial time).
+  let out = '';
+  let at = 0;
+  for (;;) {
+    const start = text.indexOf('<think>', at);
+    if (start < 0) break;
+    const end = text.indexOf('</think>', start + 7);
+    if (end < 0) break;
+    out += text.slice(at, start);
+    thoughts.push(text.slice(start + 7, end).trim());
+    at = end + 8;
+  }
+  out += text.slice(at);
+  const open = out.indexOf('<think>');
+  if (open >= 0) { thoughts.push(out.slice(open + 7).trim()); out = out.slice(0, open); }
+  const close = out.indexOf('</think>');
+  if (close >= 0 && thoughts.length === 0) { thoughts.push(out.slice(0, close).trim()); out = out.slice(close + 8); }
+  return { text: out.trim(), thinking: thoughts.filter(Boolean).join('\n\n') };
+}
+
+/**
+ * The bodies of the ```fenced``` blocks in a model's text, in order: after the opening fence, its language word and
+ * any whitespace are skipped; the body runs to the next fence. An unclosed fence ends the search. `lang: 'json'` skips
+ * only `json`/`JSON` as the language word, `lang: 'word'` any run of letters and underscores.
+ *
+ * A linear scan, not a lazy regex: model output is untrusted, and a fence followed by a long run of whitespace with no
+ * close would make a regex rescan it from every position (polynomial time).
+ */
+export function fencedBlocks(text: string, lang: 'json' | 'word' = 'word', limit = Infinity): string[] {
+  const out: string[] = [];
+  let at = 0;
+  while (out.length < limit) {
+    const open = text.indexOf('```', at);
+    if (open < 0) break;
+    let i = open + 3;
+    if (lang === 'json') {
+      if (text.startsWith('json', i) || text.startsWith('JSON', i)) i += 4;
+    } else {
+      while (i < text.length && /[A-Za-z_]/.test(text[i]!)) i += 1;
+    }
+    while (i < text.length && /\s/.test(text[i]!)) i += 1;
+    const close = text.indexOf('```', i);
+    if (close < 0) break;
+    out.push(text.slice(i, close));
+    at = close + 3;
+  }
+  return out;
+}
+
+/** A streaming version of `splitThinkTags`: feed text pieces as they arrive, get the visible text and the thinking apart. */
+export interface ThinkTagFilter {
+  push(piece: string): { text: string; thinking: string };
+  /** Whatever is still held back at the end of the stream. */
+  flush(): { text: string; thinking: string };
+}
+
+/**
+ * Split `<think>...</think>` out of a stream whose tags may be cut across pieces. A piece that might be the start
+ * of a tag is held back until the next one shows whether it is. `startInThink` is for models whose template opens
+ * the thinking block itself, so the stream carries only the closing tag.
+ */
+export function createThinkTagFilter(options: { readonly startInThink?: boolean } = {}): ThinkTagFilter {
+  const OPEN = '<think>';
+  const CLOSE = '</think>';
+  let inThink = options.startInThink ?? false;
+  let buf = '';
+  let trimNext = false;
+  const heldPrefix = (s: string, tag: string): number => {
+    for (let n = Math.min(tag.length - 1, s.length); n > 0; n--) if (tag.startsWith(s.slice(s.length - n))) return n;
+    return 0;
+  };
+  return {
+    push(piece) {
+      buf += piece;
+      let text = '';
+      let thinking = '';
+      for (;;) {
+        const tag = inThink ? CLOSE : OPEN;
+        const at = buf.indexOf(tag);
+        if (at >= 0) {
+          if (inThink) thinking += buf.slice(0, at);
+          else text += buf.slice(0, at);
+          buf = buf.slice(at + tag.length);
+          if (inThink) trimNext = true;
+          inThink = !inThink;
+          continue;
+        }
+        const keep = heldPrefix(buf, tag);
+        const out = buf.slice(0, buf.length - keep);
+        buf = buf.slice(buf.length - keep);
+        if (inThink) thinking += out;
+        else text += out;
+        break;
+      }
+      if (trimNext && text !== '') { text = text.replace(/^\s+/, ''); if (text !== '') trimNext = false; }
+      return { text, thinking };
+    },
+    flush() {
+      const rest = buf;
+      buf = '';
+      return inThink ? { text: '', thinking: rest } : { text: rest, thinking: '' };
+    },
+  };
 }
 
 const DEFAULT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];

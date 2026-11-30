@@ -3,12 +3,13 @@
  * through declared outputs, and normalise the result to an outcome with a platform sentence. Holds no state.
  */
 import type { ApplyResult } from '../credentials/apply.js'
-import type { Json, Outcome, Send, SendResult, WireRequest } from '../types.js'
+import type { Json, Outcome, RanAs, Send, SendResult, WireRequest } from '../types.js'
+import { narrowOutputs, type AppliedAccess } from './access.js'
 import { outcomeForStatus } from '../types.js'
 import { buildRequest, safeToRepeat } from './build.js'
 import { decodeValue } from './encodings.js'
 import { getAt, setAt } from './paths.js'
-import type { DeclaredOutput, OperationSpec, RequestMapping, ResponseMapping } from './spec.js'
+import type { DeclaredOutput, OperationSpec, PersonScope, RequestMapping, ResponseMapping } from './spec.js'
 import { applyTransform, type ChoiceMaps } from './transforms.js'
 
 /** Everything one run needs. */
@@ -27,6 +28,12 @@ export interface RunInput {
   /** The tool's name, for sentences. */
   readonly label: string
   readonly idempotencyKey?: string | undefined
+  /** The person the call acts for, from the caller's session: fills `person` rows. Never from model input. */
+  readonly person?: PersonScope | undefined
+  /** An access definition applied to the person (`applyAccessDefinition`): filter, code-set submit values, result check. */
+  readonly access?: AppliedAccess | undefined
+  /** Whose identity the call runs under (`resolveCallIdentity`), copied onto the result for the call record. */
+  readonly ranAs?: RanAs | undefined
 }
 
 /** How a run ended. */
@@ -53,6 +60,8 @@ export interface RunResult {
   readonly retryAfterSeconds?: number | undefined
   /** The application's own rate-limit headers (`x-ratelimit-*`, `ratelimit-*`), for the host's call rules and log. */
   readonly rateLimit?: Readonly<Record<string, string>> | undefined
+  /** Whose identity the call ran under, when the run was given one. Never a token. */
+  readonly ranAs?: RanAs | undefined
 }
 
 const SENTENCES: Readonly<Record<Exclude<Outcome, 'refused'>, (label: string) => string>> = {
@@ -135,10 +144,12 @@ export async function runOperation(run: RunInput): Promise<RunResult> {
   const declared = new Set(run.outputs.map((o) => o.name))
   const callRefs: string[] = []
   let sent = false
+  const ranAs = run.ranAs === undefined ? {} : { ranAs: run.ranAs }
   const end = (outcome: Outcome, code: string, status: number, sentence: string, detail = '', extra: Partial<RunResult> = {}): RunResult =>
-    ({ outcome, code, status, output: {}, sentence, detail, pages: 0, truncated: false, sent, safeToRepeat: repeatable, callRefs, ...extra })
+    ({ outcome, code, status, output: {}, sentence, detail, pages: 0, truncated: false, sent, safeToRepeat: repeatable, callRefs, ...ranAs, ...extra })
 
-  const built = buildRequest(spec, run.request, run.input, run.settings, { idempotencyKey: run.idempotencyKey, choiceMaps: maps })
+  const rows = run.access === undefined || run.access.sets.length === 0 ? run.request : [...run.request, ...run.access.sets]
+  const built = buildRequest(spec, rows, run.input, run.settings, { idempotencyKey: run.idempotencyKey, choiceMaps: maps, person: run.person, access: run.access?.filter })
   if (!built.ok) return end('refused', built.code, 0, built.sentence)
   const origin = new URL(built.request.url).origin
   const paging = spec.paging ?? { style: 'none' as const }
@@ -240,9 +251,15 @@ export async function runOperation(run: RunInput): Promise<RunResult> {
     if (pages >= maxPages) { truncated = true; break }
     pageRequest = next
   }
-  const output: Record<string, Json> = { ...top }
+  let output: Record<string, Json> = { ...top }
   for (const [name, list] of items) output[name] = list
-  return { outcome: 'ok', code: 'OK', status: lastStatus, output, sentence: sentenceFor('ok', label), detail: '', pages, truncated, sent, safeToRepeat: repeatable, callRefs, ...(lastHeaders === undefined ? {} : rateHeaders(lastHeaders)) }
+  // The person's access is checked in code before anything is shown; what was removed leaves no count or hint.
+  if (run.access?.results !== undefined) {
+    const narrowed = narrowOutputs(output, run.access.results)
+    if (narrowed.hidden) return end('not_found', 'NOT_FOUND', lastStatus, sentenceFor('not_found', label), '', { pages })
+    output = { ...narrowed.output }
+  }
+  return { outcome: 'ok', code: 'OK', status: lastStatus, output, sentence: sentenceFor('ok', label), detail: '', pages, truncated, sent, safeToRepeat: repeatable, callRefs, ...ranAs, ...(lastHeaders === undefined ? {} : rateHeaders(lastHeaders)) }
 }
 
 function withQuery(r: WireRequest, name: string, value: string): WireRequest {

@@ -1,5 +1,44 @@
 # @weaveintel/tools
 
+## 0.3.0
+
+### Minor Changes
+
+- 9345001: Deferred tools and tool search: `createDeferredToolRegistry` wraps a registry of allowed tools and, past a direct limit (default 15), offers only `find_tools({ query, limit? })` plus always-loaded tools; a search ranks the allowed tools (words over name, description and parameter names, fused by rank with an optional injected `embed`) and loads the matches for the next step. A tool outside the allowed set can never be found. Also `rankTools`, `fuseToolRankings`, `toolSearchTokens`.
+
+  Provenance guard: `createProvenanceGuardedRegistry` / `createProvenanceGuardedTool` refuse a side-effecting call whose record-reference inputs (`x-reference` on the property, `referenceProperty` helper; arrays checked item by item) are not values the run has seen, with a recoverable model-readable message. Reads feed `onSeen` (`seenValuesOf`). The effect comes from the host-set `riskLevel` (`toolEffectOf`: `external-side-effect` sends). The pure check is `provenanceProblem`.
+
+- 5cbd10d: Shared safety hooks for tools that act on pages and screens, and computer use outside the live-agents mesh.
+  - `@weaveintel/tools`: new subpath `@weaveintel/tools/ui-safety` with `isHostAllowed`/`assertHostAllowed`
+    (exact hosts and `*.` wildcards), `isPasswordField`, `looksLikeSecret`, `assertModelTextTypable`,
+    `resolveCredentialRef`, `untrustedOutput`, `defineUiTool` (a `UiTool` with `effectOf` and `describeStep`, holding
+    non-read-only calls through `confirmStep`), `describePendingStep` and `UiSafetyRefusal`.
+  - `@weaveintel/tools-browser`: `createBrowserTools(options)` and `createAutomationTools(options)` take `allowedHosts`
+    (fetch redirects checked hop by hop; browser main-frame navigations and redirects off the list aborted, and the page
+    checked after every step), `confirmStep`, `resolveCredential` (`credentialRef` on fill/type; model text into a
+    password field is refused) and an injectable `pool`/`fetchPage`. Every tool declares `riskLevel`. Snapshots,
+    screenshots and fetched pages are marked `untrusted`; snapshots mask password values. `BrowserPool.open(url,
+{ allowedHosts })`; `scrape` and `parseSitemap` take an optional fetch. Output changes: results carry an `untrusted`
+    key, and `browser_sitemap` returns `{ entries }` instead of a bare array.
+  - `@weaveintel/live-agents-runtime`: the computer-use registry and model wrapper moved to the new
+    `@weaveintel/tools-computer` (0.1.0) and are re-exported unchanged; the moved tools now declare `riskLevel`, mark
+    screenshots untrusted and refuse secret-shaped text in `type`. This also fixes a missing runtime dependency on
+    `@weaveintel/provider-anthropic` (it was a devDependency).
+
+  examples: none @weaveintel/live-agents-runtime — internal move, its API is unchanged (examples/packages/tools-computer.ts shows the moved tools)
+
+### Patch Changes
+
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [d20ceb5]
+  - @weaveintel/core@0.4.0
+  - @weaveintel/mcp-client@0.1.5
+  - @weaveintel/mcp-server@0.3.1
+  - @weaveintel/resilience@0.1.4
+
 ## 0.2.3
 
 ### Patch Changes

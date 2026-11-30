@@ -33,6 +33,12 @@ export interface SkillExample {
   readonly notes?: string;
 }
 
+/**
+ * How a skill may be reached: `chat` (chosen for a typed message), `button` (only an explicit launch — a button,
+ * a slash command — reaches it; a chooser never picks it), or `both` (the default when unset).
+ */
+export type SkillEntry = 'chat' | 'button' | 'both';
+
 export interface SkillCompletionContract {
   readonly narrative: string;
   readonly requiredEvidence?: readonly string[];
@@ -175,7 +181,16 @@ export interface SkillDefinition {
   readonly notes?: string;
   readonly extensionNotes?: string;
 
+  /** Example messages that SHOULD pick this skill (`input`); the lexical scorer and the embedding card read them. */
   readonly examples?: readonly SkillExample[];
+  /**
+   * Example messages that should NOT pick this skill (a near miss that belongs to another skill, or to no skill).
+   * They only ever lower the skill's lexical score, are never embedded, and are shown to a selector as "should not
+   * pick" lines.
+   */
+  readonly counterExamples?: readonly string[];
+  /** How the skill may be reached (default `both`). A chooser never picks a `button` skill for a chat message. */
+  readonly entry?: SkillEntry;
   readonly completionContract?: SkillCompletionContract;
   readonly policy?: SkillPolicyControls;
   readonly outputContract?: SkillOutputContract;
@@ -238,6 +253,8 @@ export interface SkillExtensionOverlay {
   readonly failureGuidanceAppend?: string;
   readonly notesAppend?: string;
   readonly examplesAppend?: readonly SkillExample[];
+  /** Messages that should NOT pick the skill, added to its `counterExamples`. */
+  readonly counterExamplesAppend?: readonly string[];
   readonly stricterPolicy?: SkillPolicyControls;
   readonly enabled?: boolean;
 }
@@ -256,12 +273,45 @@ export interface SkillDiscoveryOptions {
   categories?: SkillCategory[];
 }
 
+/**
+ * A skill run that is open in the conversation and may be continued instead of choosing again.
+ * `waiting` is the question it is waiting on, when it is waiting on one.
+ */
+export interface SkillOpenRun {
+  readonly id: string;
+  readonly skillId: string;
+  readonly waiting?: SkillRunWaiting;
+}
+
+/** What an open run is waiting for: a pick from options, a yes/no (or a confirmation), or free text. */
+export interface SkillRunWaiting {
+  readonly prompt: string;
+  readonly expects: 'choice' | 'yes_no' | 'text';
+  /** For `choice`: the options offered (matched by label or id, case- and punctuation-insensitive). */
+  readonly options?: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+}
+
+/** The kinds of decision a selector can make. Unset = inferred from the other fields (0.2.x behaviour). */
+export type SkillDecisionOutcome = 'select' | 'none' | 'clarify' | 'stay';
+
 export interface SkillReasoningDecision {
   readonly selectedSkillIds: readonly string[];
   readonly rejectedSkillIds?: readonly string[];
   readonly rationale?: string;
+  /**
+   * The selector's own confidence. Informational only: routers compute their confidence in code (see
+   * `skillChoiceConfidence`) and never from this number.
+   */
   readonly confidence?: number;
   readonly useNoSkillPath?: boolean;
+  /** What the selector decided. Omitted = `none` when `useNoSkillPath`, else `select` (backward compatible). */
+  readonly outcome?: SkillDecisionOutcome;
+  /** For `clarify`: two (at most three) candidate skill ids the message cannot tell apart. */
+  readonly clarifySkillIds?: readonly string[];
+  /** For `clarify`: the question to ask the person, if the selector wrote one. */
+  readonly clarifyQuestion?: string;
+  /** For `stay`: the id of the open run (from `openRuns`) the message continues. */
+  readonly stayRunId?: string;
 }
 
 export type SkillReasoningSelector = (args: {
@@ -269,6 +319,8 @@ export type SkillReasoningSelector = (args: {
   mode: SkillInvocationMode;
   candidates: readonly SkillMatch[];
   context?: Record<string, unknown>;
+  /** Open runs the message may continue (passed by `createSkillRouter().route(…, { openRuns })`). */
+  openRuns?: readonly SkillOpenRun[];
 }) => Promise<SkillReasoningDecision>;
 
 export type SkillPolicyEvaluator = (args: {
@@ -407,6 +459,7 @@ export function withSkillOverlay(base: SkillDefinition, overlay: SkillExtensionO
 
   const mergedPolicy = applyStricterPolicy(base.policy, overlay.stricterPolicy);
   const mergedExamples = [...(base.examples ?? []), ...(overlay.examplesAppend ?? [])];
+  const mergedCounter = [...(base.counterExamples ?? []), ...(overlay.counterExamplesAppend ?? [])];
 
   return {
     ...base,
@@ -425,6 +478,7 @@ export function withSkillOverlay(base: SkillDefinition, overlay: SkillExtensionO
     failureGuidance: appendSection(base.failureGuidance, overlay.failureGuidanceAppend),
     notes: appendSection(base.notes, overlay.notesAppend),
     examples: mergedExamples.length ? mergedExamples : undefined,
+    counterExamples: mergedCounter.length ? mergedCounter : undefined,
     policy: mergedPolicy,
     extensionNotes: appendSection(base.extensionNotes, `Overlay source: ${overlay.source}`),
   };

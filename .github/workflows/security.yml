@@ -101,6 +101,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          # The action downloads to os.tmpdir()/gitleaks.tmp and never removes it.
+          # On the self-hosted runner the system temp folder outlives the job, so
+          # the next run finds the file and fails ("already exists"). The job's own
+          # temp folder is emptied by the runner after every job.
+          TMPDIR: ${{ runner.temp }}
 
   # ── Container / dependency vulnerability scan (Trivy) ─────────────────────
   trivy:

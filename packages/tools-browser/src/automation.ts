@@ -8,6 +8,8 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { newUUIDv7 } from '@weaveintel/core';
 import { existsSync } from 'node:fs';
 import { captureSnapshot, type PageSnapshot } from './snapshot.js';
+import { isHostAllowed } from '@weaveintel/tools/ui-safety';
+import { assertSessionOwner, type BrowserStorageState, type SessionOwner } from './person.js';
 import type { BrowserAuthConfig, HandoffState, CookieAuth, HeaderAuth } from './auth-types.js';
 
 /* ------------------------------------------------------------------ */
@@ -21,6 +23,15 @@ export interface BrowserPoolOptions {
   headless?: boolean;
   executablePath?: string;
   viewport?: { width: number; height: number };
+}
+
+export interface OpenOptions {
+  /** Hosts the session's main frame may navigate to (see `isHostAllowed` in `@weaveintel/tools/ui-safety`). */
+  allowedHosts?: readonly string[];
+  /** Who the session belongs to. `require` refuses the session id to anyone else. */
+  owner?: SessionOwner;
+  /** Sign-in state to start from (the owner's, restored from a `BrowserStateStore`). */
+  storageState?: BrowserStorageState;
 }
 
 export interface SessionInfo {
@@ -51,9 +62,12 @@ export class BrowserSession {
   readonly createdAt: number;
   lastActivityAt: number;
   handoffState: HandoffState = 'none';
+  /** Who the session belongs to; unset for a session opened without an owner. */
+  readonly owner?: SessionOwner;
 
-  constructor(id: string, browser: Browser, context: BrowserContext, page: Page) {
+  constructor(id: string, browser: Browser, context: BrowserContext, page: Page, owner?: SessionOwner) {
     this.id = id;
+    if (owner) this.owner = { tenantId: owner.tenantId, personId: owner.personId };
     this.browser = browser;
     this.context = context;
     this.page = page;
@@ -161,9 +175,13 @@ export class BrowserPool {
     return _pool;
   }
 
-  /** Launch a new browser, navigate to URL, return session + initial snapshot */
-  async open(url: string): Promise<{ session: BrowserSession; snapshot: PageSnapshot }> {
-    return this._open(url);
+  /**
+   * Launch a new browser, navigate to URL, return session + initial snapshot. With `allowedHosts`, the session's
+   * main frame may not navigate off the list: such navigations, and redirects off the list, are aborted before
+   * they are sent. The tools also check the page's address after every step.
+   */
+  async open(url: string, options: OpenOptions = {}): Promise<{ session: BrowserSession; snapshot: PageSnapshot }> {
+    return this._open(url, undefined, options);
   }
 
   /** Launch a browser with authentication pre-configured (cookies or headers injected before navigation) */
@@ -171,7 +189,7 @@ export class BrowserPool {
     return this._open(url, auth);
   }
 
-  private async _open(url: string, auth?: BrowserAuthConfig): Promise<{ session: BrowserSession; snapshot: PageSnapshot }> {
+  private async _open(url: string, auth?: BrowserAuthConfig, options: OpenOptions = {}): Promise<{ session: BrowserSession; snapshot: PageSnapshot }> {
     if (!isBrowserAutomationAvailable()) {
       throw new Error('Browser automation is unavailable. Install a Playwright-compatible browser or set PLAYWRIGHT_BROWSER_PATH.');
     }
@@ -190,6 +208,7 @@ export class BrowserPool {
     const context = await browser.newContext({
       viewport: this.opts.viewport,
       userAgent: 'WeaveIntel-Browser/1.0',
+      ...(options.storageState ? { storageState: options.storageState } : {}),
       ...(auth?.method === 'header' ? {
         extraHTTPHeaders: { 'Authorization': (auth as HeaderAuth).authorization },
       } : {}),
@@ -210,6 +229,27 @@ export class BrowserPool {
       })));
     }
 
+    const allowedHosts = options.allowedHosts;
+    if (allowedHosts) {
+      await context.route('**/*', async (route) => {
+        const request = route.request();
+        let mainFrameNavigation = false;
+        try {
+          mainFrameNavigation = request.isNavigationRequest() && request.frame().parentFrame() === null;
+        } catch { /* a service-worker request has no frame */ }
+        if (!mainFrameNavigation) return route.continue();
+        if (!isHostAllowed(request.url(), allowedHosts)) return route.abort('blockedbyclient');
+        // Fetch the navigation here without following redirects, so a hop off the list is refused before the
+        // browser asks for it. An allowed redirect is handed back; the browser's next request is routed again.
+        const response = await route.fetch({ maxRedirects: 0 });
+        const location = response.headers()['location'];
+        if (response.status() >= 300 && response.status() < 400 && location && !isHostAllowed(new URL(location, request.url()).toString(), allowedHosts)) {
+          return route.abort('blockedbyclient');
+        }
+        return route.fulfill({ response });
+      });
+    }
+
     const page = await context.newPage();
     page.setDefaultTimeout(30_000);
     page.setDefaultNavigationTimeout(30_000);
@@ -217,7 +257,7 @@ export class BrowserPool {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
 
-    const session = new BrowserSession(id, browser, context, page);
+    const session = new BrowserSession(id, browser, context, page, options.owner);
     this.sessions.set(id, session);
 
     const snapshot = await session.snapshot();
@@ -230,9 +270,12 @@ export class BrowserPool {
     return s;
   }
 
-  require(id: string): BrowserSession {
-    const s = this.get(id);
+  /** The session `id`, for `owner` only: a session owned by someone else (or by no one, when `owner` is set) is refused. */
+  require(id: string, owner?: SessionOwner): BrowserSession {
+    const s = this.sessions.get(id);
     if (!s) throw new Error(`Browser session "${id}" not found. Open a new one with browser.open.`);
+    assertSessionOwner(s, owner);
+    s.touch();
     return s;
   }
 

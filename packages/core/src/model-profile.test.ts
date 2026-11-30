@@ -165,7 +165,7 @@ describe('conformance probe', () => {
     const res = await probeModelProfile(ctx, { chat: standIn({ vision: true, pdf: false, schema: true, tools: false }), now: () => (t += 5) });
     expect(res.chatOk).toBe(true);
     expect(res.profile).toMatchObject({ vision: true, pdf: false, structuredOutput: true, toolUse: false, audioIn: false, contextTokens: 8000, source: 'measured' });
-    expect(res.evidence.map((e) => [e.feature, e.ok])).toEqual([
+    expect(res.evidence.filter((e) => !e.feature.startsWith('agent:')).map((e) => [e.feature, e.ok])).toEqual([
       ['chat', true], ['vision', true], ['pdf', false], ['structured_output', true], ['tools', false],
     ]);
   });

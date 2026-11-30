@@ -1,5 +1,5 @@
-import type { ContentPart, ModelRequest, ModelResponse, CapabilityId } from '@weaveintel/core';
-import { Capabilities, unsupportedPart } from '@weaveintel/core';
+import type { AgenticProfile, ContentPart, ModelRequest, ModelResponse, CapabilityId, ReasoningPart } from '@weaveintel/core';
+import { Capabilities, profileFromCapabilities, replayableReasoning, unsupportedPart, type ModelCapabilityProfile } from '@weaveintel/core';
 import { googleAdapter, translate } from '@weaveintel/tools/schema';
 
 export interface GeminiPart {
@@ -8,6 +8,9 @@ export interface GeminiPart {
   fileData?: { mimeType: string; fileUri: string };
   functionCall?: { name: string; args: Record<string, unknown> };
   functionResponse?: { name: string; response: Record<string, unknown> };
+  /** Gemini's signature over its reasoning; must come back on the same part, unchanged. */
+  thoughtSignature?: string;
+  thought?: boolean;
 }
 
 export interface GeminiContent {
@@ -15,18 +18,60 @@ export interface GeminiContent {
   parts: GeminiPart[];
 }
 
+/**
+ * How a Gemini model's thinking is controlled. `budget` (2.5): `thinkingBudget` tokens, `-1` dynamic, `offBudget`
+ * the lowest it takes (0 turns it off where allowed). `level` (3.x): `thinkingLevel`, from the `levels` it takes,
+ * lowest first.
+ */
+export type GeminiThinkingStyle =
+  | { readonly kind: 'budget'; readonly offBudget: number }
+  | { readonly kind: 'level'; readonly levels: readonly string[] };
+
 export interface GeminiModelMetadata {
   pattern: RegExp;
   capabilities: CapabilityId[];
   maxContextTokens: number;
   maxOutputTokens: number;
+  /** Absent: the model does not think. */
+  thinking?: GeminiThinkingStyle;
+  /** How the model behaves as an agent. Absent: unknown (the weakest agent). */
+  agentic?: AgenticProfile;
 }
 
 export interface ParsedCandidate {
   text: string;
   reasoning: string;
-  toolCalls: Array<{ id: string; name: string; arguments: string }>;
+  /** `signature`: the thought signature Gemini put on that functionCall part. */
+  toolCalls: Array<{ id: string; name: string; arguments: string; signature?: string }>;
   finishReason: string | undefined;
+  /** A thought signature on a text part (not on a function call). */
+  textSignature?: string;
+}
+
+export const GOOGLE_PROVIDER = 'google';
+
+/**
+ * The reasoning parts of a parsed candidate: one `signed` part per signed function call (`ref` = the id the caller
+ * gave that call), one for a signed text part (no `ref`), and the readable thought summary as a `text` part.
+ */
+export function geminiReasoningParts(
+  parsed: ParsedCandidate,
+  toolCallIds: readonly string[],
+  model: string,
+): ReasoningPart[] {
+  const parts: ReasoningPart[] = [];
+  if (parsed.reasoning) parts.push({ provider: GOOGLE_PROVIDER, model, kind: 'text', text: parsed.reasoning });
+  if (parsed.textSignature) parts.push({ provider: GOOGLE_PROVIDER, model, kind: 'signed', signature: parsed.textSignature });
+  parsed.toolCalls.forEach((tc, i) => {
+    if (tc.signature) parts.push({ provider: GOOGLE_PROVIDER, model, kind: 'signed', signature: tc.signature, ref: toolCallIds[i] ?? tc.id });
+  });
+  return parts;
+}
+
+/** Who the request is for, so earlier signatures can be put back. */
+export interface GeminiRequestContext {
+  readonly modelId?: string;
+  readonly reasoningReplay?: AgenticProfile['reasoningReplay'];
 }
 
 const mimeOf = (m: string | undefined, fallback: string): string => (m ?? fallback).split(';')[0]!.trim().toLowerCase();
@@ -57,9 +102,11 @@ export function partToGeminiPart(part: ContentPart, who: { provider?: string; mo
 
 export function buildGeminiRequest(
   request: ModelRequest,
+  who: GeminiRequestContext = {},
 ): { contents: GeminiContent[]; systemInstruction?: GeminiContent } {
   const contents: GeminiContent[] = [];
   let systemInstruction: GeminiContent | undefined;
+  const replay = who.reasoningReplay ?? (who.modelId ? resolveGeminiMetadata(who.modelId).agentic?.reasoningReplay : undefined) ?? 'none';
 
   for (const msg of request.messages) {
     if (msg.role === 'system') {
@@ -105,6 +152,11 @@ export function buildGeminiRequest(
       for (const cp of msg.content) parts.push(partToGeminiPart(cp));
     }
 
+    const signed = msg.role === 'assistant' && who.modelId
+      ? replayableReasoning(msg.reasoning, GOOGLE_PROVIDER, who.modelId, replay).filter((p) => p.kind === 'signed' && p.signature)
+      : [];
+    const byCall = new Map(signed.filter((p) => p.ref).map((p) => [p.ref!, p.signature!]));
+
     if (msg.role === 'assistant' && msg.toolCalls?.length) {
       for (const tc of msg.toolCalls) {
         let args: Record<string, unknown> = {};
@@ -113,11 +165,18 @@ export function buildGeminiRequest(
         } catch {
           // keep empty
         }
-        parts.push({ functionCall: { name: tc.name, args } });
+        const signature = byCall.get(tc.id);
+        parts.push({ functionCall: { name: tc.name, args }, ...(signature ? { thoughtSignature: signature } : {}) });
       }
     }
 
     if (parts.length === 0) parts.push({ text: '' });
+    // A signature that belonged to a text part goes back on the first text part.
+    const textSig = signed.find((p) => !p.ref)?.signature;
+    if (textSig) {
+      const target = parts.find((p) => p.text !== undefined) ?? parts[0]!;
+      if (!target.thoughtSignature) target.thoughtSignature = textSig;
+    }
     contents.push({ role, parts });
   }
 
@@ -150,24 +209,74 @@ export function buildGeminiToolConfig(
   };
 }
 
+const GEMINI_FULL: CapabilityId[] = [
+  Capabilities.Chat,
+  Capabilities.Streaming,
+  Capabilities.ToolCalling,
+  Capabilities.StructuredOutput,
+  Capabilities.Vision,
+  Capabilities.PdfInput,
+  Capabilities.AudioInput,
+  Capabilities.DocumentInput,
+  Capabilities.Multimodal,
+  Capabilities.Reasoning,
+];
+
+const geminiAgent = (over: Partial<AgenticProfile> & Pick<AgenticProfile, 'reasoningControl'>): AgenticProfile => ({
+  toolCalling: 'native',
+  parallelToolCalls: true,
+  forcedToolChoice: true,
+  toolBudget: 64,
+  structured: 'json_schema',
+  reasoningReplay: 'signed',
+  promptCache: 'automatic',
+  serverTools: ['web_search', 'code_execution'],
+  ...over,
+});
+
 export const GEMINI_MODEL_METADATA: GeminiModelMetadata[] = [
   {
-    // Gemini 2.5 / 2.0 Pro & Flash families
-    pattern: /gemini-(2\.\d|3\.\d|2|3)(?:\.\d)?-(pro|flash)/i,
-    capabilities: [
-      Capabilities.Chat,
-      Capabilities.Streaming,
-      Capabilities.ToolCalling,
-      Capabilities.StructuredOutput,
-      Capabilities.Vision,
-      Capabilities.PdfInput,
-      Capabilities.AudioInput,
-      Capabilities.DocumentInput,
-      Capabilities.Multimodal,
-      Capabilities.Reasoning,
-    ],
+    // Gemini 3 Pro: thinking levels, cannot be turned off; signatures are required on function calls.
+    pattern: /gemini-3(?:\.\d)?-pro/i,
+    capabilities: GEMINI_FULL,
     maxContextTokens: 1_048_576,
     maxOutputTokens: 65_536,
+    thinking: { kind: 'level', levels: ['low', 'high'] },
+    agentic: geminiAgent({ reasoningControl: 'always', toolBudget: 128 }),
+  },
+  {
+    pattern: /gemini-3(?:\.\d)?-flash/i,
+    capabilities: GEMINI_FULL,
+    maxContextTokens: 1_048_576,
+    maxOutputTokens: 65_536,
+    thinking: { kind: 'level', levels: ['minimal', 'low', 'medium', 'high'] },
+    agentic: geminiAgent({ reasoningControl: 'effort', toolBudget: 96 }),
+  },
+  {
+    // Gemini 2.5 Pro: a thinking budget, at least 128 tokens (cannot be turned off).
+    pattern: /gemini-2\.5-pro/i,
+    capabilities: GEMINI_FULL,
+    maxContextTokens: 1_048_576,
+    maxOutputTokens: 65_536,
+    thinking: { kind: 'budget', offBudget: 128 },
+    agentic: geminiAgent({ reasoningControl: 'always' }),
+  },
+  {
+    // Gemini 2.5 Flash / Flash-Lite: a thinking budget; 0 turns it off.
+    pattern: /gemini-2\.5-flash/i,
+    capabilities: GEMINI_FULL,
+    maxContextTokens: 1_048_576,
+    maxOutputTokens: 65_536,
+    thinking: { kind: 'budget', offBudget: 0 },
+    agentic: geminiAgent({ reasoningControl: 'budget' }),
+  },
+  {
+    // Other 2.x / 3.x Pro and Flash (2.0 and earlier do not think).
+    pattern: /gemini-(2\.\d|3\.\d|2|3)(?:\.\d)?-(pro|flash)/i,
+    capabilities: GEMINI_FULL,
+    maxContextTokens: 1_048_576,
+    maxOutputTokens: 65_536,
+    agentic: geminiAgent({ reasoningControl: 'none', reasoningReplay: 'none', toolBudget: 32 }),
   },
   {
     pattern: /gemini-1\.5-(pro|flash)/i,
@@ -202,6 +311,32 @@ export const GEMINI_MODEL_METADATA: GeminiModelMetadata[] = [
   },
 ];
 
+const EFFORT_BUDGET = { low: 1_024, medium: 8_192, high: 24_576 } as const;
+
+/**
+ * The `thinkingConfig` for a typed reasoning request on this model, or undefined to leave the default. A model
+ * with no thinking style gets nothing. `includeThoughts` asks for readable thought summaries.
+ */
+export function geminiThinkingConfig(meta: GeminiModelMetadata, reasoning: ModelRequest['reasoning']): Record<string, unknown> | undefined {
+  const style = meta.thinking;
+  if (!reasoning || !style) return undefined;
+  const include = reasoning.summary ? { includeThoughts: true } : {};
+  if (style.kind === 'budget') {
+    if (reasoning.mode === 'off') return { thinkingBudget: style.offBudget };
+    if (reasoning.mode === 'auto' && reasoning.budgetTokens === undefined && reasoning.effort === undefined) return { thinkingBudget: -1, ...include };
+    const budget = reasoning.budgetTokens ?? EFFORT_BUDGET[reasoning.effort ?? 'medium'];
+    return { thinkingBudget: Math.max(budget, style.offBudget), ...include };
+  }
+  const levels = style.levels;
+  if (reasoning.mode === 'off') return { thinkingLevel: levels[0] };
+  if (!reasoning.effort) return Object.keys(include).length ? include : undefined;
+  // The asked-for level, or the next higher one this model takes.
+  const order = ['minimal', 'low', 'medium', 'high'];
+  const want = order.indexOf(reasoning.effort);
+  const level = levels.find((l) => order.indexOf(l) >= want) ?? levels[levels.length - 1]!;
+  return { thinkingLevel: level, ...include };
+}
+
 export const GEMINI_DEFAULT_METADATA: GeminiModelMetadata = {
   pattern: /.*/,
   capabilities: [Capabilities.Chat, Capabilities.Streaming],
@@ -211,6 +346,17 @@ export const GEMINI_DEFAULT_METADATA: GeminiModelMetadata = {
 
 export function resolveGeminiMetadata(modelId: string): GeminiModelMetadata {
   return GEMINI_MODEL_METADATA.find((m) => m.pattern.test(modelId)) ?? GEMINI_DEFAULT_METADATA;
+}
+
+/** What a Gemini model reads and does, as a capability profile (with the row's agent part). */
+export function googleCapabilityProfile(modelId: string): ModelCapabilityProfile {
+  const meta = resolveGeminiMetadata(modelId);
+  const profile = profileFromCapabilities(
+    meta.capabilities,
+    { maxContextTokens: meta.maxContextTokens, maxOutputTokens: meta.maxOutputTokens },
+    { documentMimeTypes: ['application/pdf', 'text/*'], acceptsUrls: true },
+  );
+  return meta.agentic ? { ...profile, agentic: meta.agentic } : profile;
 }
 
 export function mapFinishReason(reason: string | undefined): ModelResponse['finishReason'] {
@@ -244,12 +390,14 @@ export function parseCandidate(candidate: Record<string, unknown> | undefined): 
 
   let toolIndex = 0;
   for (const raw of parts as Array<Record<string, unknown>>) {
+    const signature = typeof raw['thoughtSignature'] === 'string' ? raw['thoughtSignature'] : undefined;
     if (typeof raw['text'] === 'string') {
       if (raw['thought'] === true) {
         result.reasoning += raw['text'] as string;
       } else {
         result.text += raw['text'] as string;
       }
+      if (signature && !result.textSignature) result.textSignature = signature;
       continue;
     }
     const fc = raw['functionCall'] as Record<string, unknown> | undefined;
@@ -258,7 +406,10 @@ export function parseCandidate(candidate: Record<string, unknown> | undefined): 
         id: `gemini-tool-${toolIndex++}`,
         name: String(fc['name']),
         arguments: JSON.stringify(fc['args'] ?? {}),
+        ...(signature ? { signature } : {}),
       });
+    } else if (signature && !result.textSignature) {
+      result.textSignature = signature;
     }
   }
   return result;

@@ -104,9 +104,19 @@ export interface HandoffRequest {
   taskId: string;
   sessionId: string;
   reason: string;
+  /** For the person's view of the handoff; never returned to the model. */
   screenshot?: string;
   pageUrl: string;
   createdAt: string;
+  /** `sign_in`: the person signs in (and does MFA) themselves; `assist`: anything else a person must do. */
+  kind?: 'sign_in' | 'assist';
+  /** `pending` until the person is done; the host marks it `completed` (`markHandoffCompleted`). */
+  status?: 'pending' | 'completed';
+  /** The session owner: only they may complete or resume it. */
+  tenantId?: string;
+  personId?: string;
+  /** Where the person sees and drives the live browser, when the host provides one. */
+  liveViewUrl?: string;
 }
 
 /* ------------------------------------------------------------------ */

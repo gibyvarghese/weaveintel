@@ -10,6 +10,14 @@
  * `ModelCapabilityProfile`. Hosts run it when a connection is saved and on a
  * schedule, and route on the result.
  *
+ * The agent cases measure the `agentic` part of the profile: does a native tool
+ * call work unforced, can a tool call be forced, do two independent tools come
+ * back in one step, and does a two-step tool call with reasoning on succeed when
+ * the first step's reasoning is handed back (the test that a provider's signed
+ * reasoning round-trips). What cannot be measured this way (how thinking is
+ * controlled, caching, a tool budget) comes from `declaredAgentic`, else the
+ * weakest value.
+ *
  * It makes real calls through the models it is given. It never sends tenant
  * content: every input is fixed and harmless. Tests pass deterministic stand-ins.
  */
@@ -18,11 +26,17 @@ import type { ExecutionContext } from './context.js';
 import type { EmbeddingModel, Model, ModelRequest, ModelResponse } from './models.js';
 import {
   ModelFeatures,
+  WEAKEST_AGENT,
   isUnsupportedContentError,
+  type AgentProbeCase,
+  type AgenticProfile,
   type ModelCapabilityProfile,
   type ModelFeature,
   type ProbeEvidence,
 } from './model-profile.js';
+
+/** The value the probe's tool returns in the two-step reasoning case. */
+export const PROBE_TOOL_VALUE = '7319';
 
 /** A 32×32 solid red PNG. */
 export const PROBE_RED_PNG_BASE64 =
@@ -73,6 +87,10 @@ export interface ProbeOptions {
   readonly skip?: readonly ModelFeature[];
   /** Clock, for tests. */
   readonly now?: () => number;
+  /** Skip the agent cases (each costs one or two small calls). */
+  readonly skipAgentic?: boolean;
+  /** Agent values the probe cannot measure (reasoning control, caching, tool budget, server tools). */
+  readonly declaredAgentic?: Partial<AgenticProfile>;
 }
 
 /** The measured profile, plus whether the plain chat round trip worked at all. */
@@ -118,6 +136,7 @@ export async function probeModelProfile(ctx: ExecutionContext, opts: ProbeOption
 
   const chat = opts.chat;
   let chatOk = false;
+  let agentic: AgenticProfile | undefined;
   if (chat) {
     const ask = (request: ModelRequest): Promise<ModelResponse> => chat.generate(ctx, { maxTokens: 64, temperature: 0, ...request });
     const started = now();
@@ -191,6 +210,8 @@ export async function probeModelProfile(ctx: ExecutionContext, opts: ProbeOption
         return { ok, note: ok ? 'called the tool' : 'did not call the tool' };
       });
 
+      if (!opts.skipAgentic) agentic = await probeAgentic(ask, evidence, now, results.get(ModelFeatures.StructuredOutput) ?? false, opts.declaredAgentic);
+
       const sample = opts.audioSample;
       if (sample) {
         await check(ModelFeatures.AudioIn, 'host audio sample', async () => {
@@ -234,9 +255,98 @@ export async function probeModelProfile(ctx: ExecutionContext, opts: ProbeOption
     ...(chat?.info.maxContextTokens !== undefined ? { contextTokens: chat.info.maxContextTokens } : {}),
     ...(chat?.info.maxOutputTokens !== undefined ? { maxOutputTokens: chat.info.maxOutputTokens } : {}),
     ...(embedding ? { embedding } : {}),
+    ...(agentic ? { agentic } : {}),
     source: 'measured',
     measuredAt: new Date(now()).toISOString(),
     evidence,
   };
   return { profile, chatOk, evidence };
+}
+
+// ─── Agent cases ─────────────────────────────────────────────
+
+const PROBE_TOOL = { name: 'probe_value', description: 'Returns a fixed probe value.', parameters: { type: 'object', properties: {} } };
+const PROBE_TOOL_A = { name: 'probe_alpha', description: 'Returns the first fixed probe value.', parameters: { type: 'object', properties: {} } };
+const PROBE_TOOL_B = { name: 'probe_beta', description: 'Returns the second fixed probe value.', parameters: { type: 'object', properties: {} } };
+
+async function probeAgentic(
+  ask: (request: ModelRequest) => Promise<ModelResponse>,
+  evidence: ProbeEvidence[],
+  now: () => number,
+  structuredOk: boolean,
+  declared: Partial<AgenticProfile> | undefined,
+): Promise<AgenticProfile> {
+  async function run(feature: AgentProbeCase, label: string, fn: () => Promise<{ ok: boolean; note: string }>): Promise<boolean> {
+    const started = now();
+    try {
+      const { ok, note } = await fn();
+      evidence.push({ feature, ok, note: `${label}: ${note}`, latencyMs: now() - started });
+      return ok;
+    } catch (err) {
+      evidence.push({ feature, ok: false, note: `${label}: failed (${(err as { code?: string }).code ?? 'ERROR'})`, latencyMs: now() - started });
+      return false;
+    }
+  }
+
+  const native = await run('agent:native_tools', 'unforced tool call', async () => {
+    const res = await ask({ messages: [{ role: 'user', content: 'Use the probe_value tool to get the probe value.' }], tools: [PROBE_TOOL], toolChoice: 'auto' });
+    const ok = (res.toolCalls ?? []).some((c) => c.name === 'probe_value');
+    return { ok, note: ok ? 'called the tool' : 'answered without the tool' };
+  });
+
+  const forced = native && await run('agent:forced_tool', 'forced tool call', async () => {
+    const res = await ask({ messages: [{ role: 'user', content: 'Say hello.' }], tools: [PROBE_TOOL], toolChoice: 'required' });
+    const ok = (res.toolCalls ?? []).some((c) => c.name === 'probe_value');
+    return { ok, note: ok ? 'called the tool when forced' : 'did not call the tool when forced' };
+  });
+
+  const parallel = native && await run('agent:parallel_tools', 'two tools in one step', async () => {
+    const res = await ask({
+      messages: [{ role: 'user', content: 'Call probe_alpha and probe_beta now, both in this one reply.' }],
+      tools: [PROBE_TOOL_A, PROBE_TOOL_B],
+      toolChoice: 'auto',
+      parallelToolCalls: true,
+    });
+    const names = new Set((res.toolCalls ?? []).map((c) => c.name));
+    const ok = names.has('probe_alpha') && names.has('probe_beta');
+    return { ok, note: ok ? 'both tools in one step' : `${names.size} tool(s) in one step` };
+  });
+
+  // Two steps with reasoning on: the first step's reasoning goes back on the assistant turn unchanged.
+  let replay: AgenticProfile['reasoningReplay'] = 'none';
+  if (native) {
+    await run('agent:reasoning_replay', 'two-step tool call with reasoning', async () => {
+      const question = `Call probe_value, then reply with the value it returns.`;
+      const reasoning = { mode: 'on' as const, effort: 'low' as const };
+      const first = await ask({ messages: [{ role: 'user', content: question }], tools: [PROBE_TOOL], toolChoice: 'auto', reasoning, maxTokens: 2048 });
+      const call = (first.toolCalls ?? []).find((c) => c.name === 'probe_value');
+      if (!call) return { ok: false, note: 'the first step did not call the tool' };
+      const parts = first.reasoningParts ?? [];
+      const second = await ask({
+        messages: [
+          { role: 'user', content: question },
+          { role: 'assistant', content: first.content, toolCalls: first.toolCalls, ...(parts.length ? { reasoning: parts } : {}) },
+          { role: 'tool', toolCallId: call.id, name: call.name, content: PROBE_TOOL_VALUE },
+        ],
+        tools: [PROBE_TOOL],
+        reasoning,
+        maxTokens: 2048,
+      });
+      const ok = second.content.includes(PROBE_TOOL_VALUE);
+      const signed = parts.some((p) => p.kind !== 'text');
+      replay = !ok ? 'none' : signed ? 'signed' : parts.length > 0 ? 'drop' : 'none';
+      return { ok, note: ok ? `succeeded (${parts.length} reasoning part(s) handed back, replay ${replay})` : 'the second step did not use the tool result' };
+    });
+  }
+
+  return {
+    ...WEAKEST_AGENT,
+    ...declared,
+    toolCalling: native ? 'native' : declared?.toolCalling === 'none' ? 'none' : 'prompted',
+    parallelToolCalls: parallel,
+    forcedToolChoice: forced,
+    structured: structuredOk ? 'json_schema' : (declared?.structured ?? WEAKEST_AGENT.structured),
+    reasoningControl: declared?.reasoningControl ?? WEAKEST_AGENT.reasoningControl,
+    reasoningReplay: replay,
+  };
 }

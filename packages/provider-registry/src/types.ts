@@ -12,6 +12,7 @@
  */
 
 import type {
+  AgenticProfile,
   EmbeddingModel,
   EmbeddingRequest,
   EmbeddingResponse,
@@ -63,6 +64,18 @@ export interface WireQuirks {
   readonly embeddingUsage?: boolean;
   /** Whether embeddings accept the `input_type` (document / query) field. Default false. */
   readonly embeddingInputType?: boolean;
+  /**
+   * Whether chat accepts `reasoning_effort` (from `request.reasoning`). Default false: an unknown server is not
+   * sent a field it may reject. A model row whose `reasoning.style` is not `effort` is never sent it.
+   */
+  readonly reasoningEffort?: boolean;
+  /** Whether chat accepts `parallel_tool_calls`. Default true. */
+  readonly parallelToolCalls?: boolean;
+  /**
+   * The model's template opens a `<think>` block itself, so the reply carries only the closing tag (some
+   * open-weight reasoners). Default false.
+   */
+  readonly thinkOpensImplicitly?: boolean;
 }
 
 /** A provider, written down as plain data. Safe to log: it holds no secret. */
@@ -128,6 +141,20 @@ export interface ModelDescription {
   readonly maxOutputTokens?: number;
   /** Required for `kind: 'embedding'`. */
   readonly embedding?: EmbeddingModelDescriptor;
+  /** How typed reasoning (`request.reasoning`) goes on this model's wire. Absent: not sent. */
+  readonly reasoning?: ModelReasoningDescriptor;
+  /** How the model behaves as an agent (tools, parallel calls, reasoning replay). Absent: the weakest agent. */
+  readonly agentic?: AgenticProfile;
+}
+
+/**
+ * How a model's reasoning is controlled. `effort`: an effort word (`reasoning_effort`); `budget`: a token budget
+ * (Anthropic-style `thinking.budget_tokens`); `adaptive`: the model decides (`thinking.type: adaptive`).
+ * `off` is the wire value that asks for the least reasoning, when there is one.
+ */
+export interface ModelReasoningDescriptor {
+  readonly style: 'effort' | 'budget' | 'adaptive';
+  readonly off?: string;
 }
 
 /** A model the provider reported when asked what it has. */
