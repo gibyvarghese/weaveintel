@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/notifications",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Notification channels, dispatcher, type registry, preference suppression and target store for the weaveIntel platform. Supports webhook, web-push, APNs, FCM, email, SMS and Microsoft Teams.",
   "type": "module",
   "exports": {
