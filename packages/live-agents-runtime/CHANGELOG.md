@@ -1,5 +1,14 @@
 # @weaveintel/live-agents-runtime
 
+## 0.2.6
+
+### Patch Changes
+
+- Updated dependencies [d0c607b]
+  - @weaveintel/tools@0.4.0
+  - @weaveintel/live-agents@0.1.7
+  - @weaveintel/tools-computer@0.1.2
+
 ## 0.2.5
 
 ### Patch Changes

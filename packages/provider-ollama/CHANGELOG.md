@@ -1,5 +1,12 @@
 # @weaveintel/provider-ollama
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [d0c607b]
+  - @weaveintel/tools@0.4.0
+
 ## 0.2.0
 
 ### Minor Changes

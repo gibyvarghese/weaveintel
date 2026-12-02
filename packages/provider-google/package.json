@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/provider-google",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Google Gemini and Vertex AI for weaveIntel — chat, tool use, vision, streaming, embeddings, and registry adapters",
   "repository": {
     "type": "git",
@@ -32,7 +32,7 @@
     "@weaveintel/core": "^0.4.0",
     "@weaveintel/provider-registry": "^0.2.0",
     "@weaveintel/resilience": "^0.1.4",
-    "@weaveintel/tools": "^0.3.0"
+    "@weaveintel/tools": "^0.4.0"
   },
   "devDependencies": {
     "@weaveintel/testing": "^0.1.4",

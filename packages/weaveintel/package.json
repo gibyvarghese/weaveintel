@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/weaveintel",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Meta-package: the curated entry point most adopters need. Re-exports the eight packages that make up the weaveIntel ambient runtime.",
   "type": "module",
   "main": "./dist/index.js",
@@ -34,7 +34,7 @@
     "@weaveintel/observability": "^0.2.2",
     "@weaveintel/persistence": "^0.1.5",
     "@weaveintel/resilience": "^0.1.4",
-    "@weaveintel/tools": "^0.3.0"
+    "@weaveintel/tools": "^0.4.0"
   },
   "devDependencies": {
     "typescript": "^5.4.0"

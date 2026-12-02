@@ -1,5 +1,12 @@
 # @weaveintel/cost-governor
 
+## 0.2.4
+
+### Patch Changes
+
+- Updated dependencies [d0c607b]
+  - @weaveintel/tools@0.4.0
+
 ## 0.2.3
 
 ### Patch Changes

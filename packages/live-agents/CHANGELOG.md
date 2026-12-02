@@ -1,5 +1,12 @@
 # @weaveintel/live-agents
 
+## 0.1.7
+
+### Patch Changes
+
+- Updated dependencies [d0c607b]
+  - @weaveintel/tools@0.4.0
+
 ## 0.1.6
 
 ### Patch Changes
