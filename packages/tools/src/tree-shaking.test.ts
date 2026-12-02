@@ -49,6 +49,14 @@ describe('tools subpath tree-shaking', () => {
     expect(inputs.some((p) => /\/gmail\//.test(p))).toBe(false);
   });
 
+  it('importing tools/actions pulls in no integration code', async () => {
+    const inputs = await inputsFor('actions/index.js');
+    expect(inputs.some((p) => /\/actions\//.test(p))).toBe(true);
+    for (const heavy of ['gmail', 'marketdata', 'slack', 'broker', 'dropbox', 'imap', 'http']) {
+      expect(inputs.some((p) => new RegExp(`/${heavy}/`).test(p))).toBe(false);
+    }
+  });
+
   it('the ROOT entry stays lean — it does not re-export the heavy integrations', async () => {
     const inputs = await inputsFor('index.js');
     for (const heavy of ['gmail', 'marketdata', 'slack', 'broker', 'dropbox', 'imap']) {

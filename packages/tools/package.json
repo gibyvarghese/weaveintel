@@ -17,6 +17,11 @@
       "import": "./dist/schema/index.js",
       "default": "./dist/schema/index.js"
     },
+    "./actions": {
+      "types": "./dist/actions/index.d.ts",
+      "import": "./dist/actions/index.js",
+      "default": "./dist/actions/index.js"
+    },
     "./ui-safety": {
       "types": "./dist/ui-safety/index.d.ts",
       "import": "./dist/ui-safety/index.js",
