@@ -137,6 +137,9 @@
       "path": "packages/tools-browser"
     },
     {
+      "path": "packages/tools-computer"
+    },
+    {
       "path": "packages/tools-enterprise"
     },
     {

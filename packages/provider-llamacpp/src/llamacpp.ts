@@ -11,9 +11,20 @@
  * Capabilities are GGUF-dependent. Operators can override per-instance via
  * `capabilities` and `maxContextTokens` in `LlamaCppProviderOptions`. The
  * default assumes Chat + Streaming + ToolCalling for modern instruct models.
+ *
+ * Reasoning: when a request carries `reasoning`, the server is asked for
+ * `reasoning_format` (default `deepseek`, which puts thinking in
+ * `reasoning_content`), and `off` sends `chat_template_kwargs.enable_thinking:
+ * false` for templates that read it. Thinking that still arrives inline as
+ * `<think>...</think>` is moved out of the text. Either way it becomes a readable
+ * `text` reasoning part, never sent back. What the GGUF can do as an agent is
+ * not knowable from here, so the host states it in `agentic` (data).
  */
 
 import type {
+  AgenticProfile,
+  ModelCapabilityProfile,
+  ReasoningPart,
   Model,
   ModelInfo,
   ModelRequest,
@@ -34,6 +45,9 @@ import {
   normalizeError,
   deadlineSignal,
   unsupportedPart,
+  createThinkTagFilter,
+  profileFromCapabilities,
+  splitThinkTags,
 } from '@weaveintel/core';
 import { weaveRegisterModel, weaveRegisterEmbedding } from '@weaveintel/core/models';
 import { openaiAdapter, translate } from '@weaveintel/tools/schema';
@@ -51,6 +65,31 @@ export interface LlamaCppProviderOptions {
   /** Override max context window (default: 8192). */
   maxContextTokens?: number;
   defaultHeaders?: Record<string, string>;
+  /** How the server should return thinking when a request asks for reasoning. Default `deepseek` (a separate field). */
+  reasoningFormat?: 'deepseek' | 'deepseek-legacy' | 'auto' | 'none';
+  /** The template opens a `<think>` block itself, so inline thinking carries only the closing tag. */
+  thinkOpensImplicitly?: boolean;
+  /** How the loaded model behaves as an agent (the GGUF decides; the host knows). Absent: the weakest agent. */
+  agentic?: AgenticProfile;
+}
+
+/** The capability profile of a llama.cpp model as configured, with the host's agent part. */
+export function llamacppCapabilityProfile(options: LlamaCppProviderOptions = {}): ModelCapabilityProfile {
+  const profile = profileFromCapabilities(options.capabilities ?? DEFAULT_CAPABILITIES, { maxContextTokens: options.maxContextTokens ?? 8_192 });
+  return options.agentic ? { ...profile, agentic: options.agentic } : profile;
+}
+
+/** Visible text and readable thinking from a reply's content and its `reasoning_content`. */
+function separateThinking(content: string, field: unknown, opensImplicitly: boolean): { text: string; thinking: string } {
+  const own = typeof field === 'string' ? field : '';
+  const hasTags = content.includes('<think>') || content.includes('</think>');
+  if (!hasTags) return { text: content, thinking: own };
+  const split = splitThinkTags(opensImplicitly && !content.includes('<think>') ? `<think>${content}` : content);
+  return { text: split.text, thinking: [own, split.thinking].filter(Boolean).join('\n\n') };
+}
+
+function thinkingPart(modelId: string, text: string): ReasoningPart {
+  return { provider: 'llamacpp', model: modelId, kind: 'text', text };
 }
 
 const DEFAULT_BASE_URL = 'http://localhost:8080';
@@ -300,6 +339,13 @@ export function weaveLlamaCppModel(
     if (request.maxTokens != null) body['max_tokens'] = request.maxTokens;
     if (request.topP != null) body['top_p'] = request.topP;
     if (request.stop) body['stop'] = request.stop;
+    if (request.reasoning) {
+      body['reasoning_format'] = opts.reasoningFormat ?? 'deepseek';
+      if (request.reasoning.mode === 'off') body['chat_template_kwargs'] = { enable_thinking: false };
+    } else if (opts.reasoningFormat) {
+      body['reasoning_format'] = opts.reasoningFormat;
+    }
+    if (request.parallelToolCalls !== undefined && tools) body['parallel_tool_calls'] = request.parallelToolCalls;
     return body;
   }
 
@@ -335,9 +381,11 @@ export function weaveLlamaCppModel(
           }),
         );
 
+        const { text, thinking } = separateThinking(String(message?.['content'] ?? ''), message?.['reasoning_content'], opts.thinkOpensImplicitly === true);
         return {
           id: String(raw['id'] ?? ''),
-          content: String(message?.['content'] ?? ''),
+          content: text,
+          ...(thinking ? { reasoning: thinking, reasoningParts: [thinkingPart(modelId, thinking)] } : {}),
           toolCalls: toolCalls && toolCalls.length > 0 ? toolCalls : undefined,
           finishReason: mapFinishReason(choice?.['finish_reason'] as string | undefined),
           usage: {
@@ -358,13 +406,30 @@ export function weaveLlamaCppModel(
       const signal = deadlineSignal(ctx);
 
       return (async function* (): AsyncIterable<StreamChunk> {
+        const filter = createThinkTagFilter({ startInThink: opts.thinkOpensImplicitly === true });
+        let thought = '';
+        let finished = false;
+        function* finish(): Iterable<StreamChunk> {
+          if (finished) return;
+          finished = true;
+          const rest = filter.flush();
+          if (rest.thinking) { thought += rest.thinking; yield { type: 'reasoning' as const, reasoning: rest.thinking }; }
+          if (rest.text) yield { type: 'text' as const, text: rest.text };
+          if (thought) yield { type: 'reasoning' as const, reasoningPart: thinkingPart(modelId, thought) };
+        }
         for await (const chunk of sseStream(`${baseUrl}/v1/chat/completions`, body, headers, signal)) {
           const choices = chunk['choices'] as Array<Record<string, unknown>> | undefined;
           const delta = choices?.[0]?.['delta'] as Record<string, unknown> | undefined;
           const usage = chunk['usage'] as Record<string, number> | undefined;
 
+          if (typeof delta?.['reasoning_content'] === 'string' && delta['reasoning_content']) {
+            thought += delta['reasoning_content'];
+            yield { type: 'reasoning' as const, reasoning: delta['reasoning_content'] };
+          }
           if (delta?.['content']) {
-            yield { type: 'text' as const, text: String(delta['content']) };
+            const piece = filter.push(String(delta['content']));
+            if (piece.thinking) { thought += piece.thinking; yield { type: 'reasoning' as const, reasoning: piece.thinking }; }
+            if (piece.text) yield { type: 'text' as const, text: piece.text };
           }
           if (delta?.['tool_calls']) {
             const tcs = delta['tool_calls'] as Array<Record<string, unknown>>;
@@ -391,9 +456,11 @@ export function weaveLlamaCppModel(
             };
           }
           if (choices?.[0]?.['finish_reason']) {
+            yield* finish();
             yield { type: 'done' as const };
           }
         }
+        yield* finish();
       })();
     },
   };

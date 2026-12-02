@@ -1,5 +1,27 @@
 # @weaveintel/provider-ollama
 
+## 0.2.0
+
+### Minor Changes
+
+- adc6816: Ollama `think`, thinking out of the text, and a typed error for models without tools.
+  - `request.reasoning` → `think` (boolean, or an effort word for models that take one), per model row.
+  - `message.thinking` and inline `<think>` (streamed too) become a readable `text` reasoning part, never sent back.
+  - "does not support tools" from the server becomes an `UnsupportedContentError` naming `tools`.
+  - Model rows (`OLLAMA_MODEL_METADATA`) declare `think` and `agentic`; `ollamaCapabilityProfile`, `ollamaThink`. New rows for gpt-oss and Qwen 3.
+
+### Patch Changes
+
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [d20ceb5]
+- Updated dependencies [9345001]
+- Updated dependencies [5cbd10d]
+  - @weaveintel/core@0.4.0
+  - @weaveintel/tools@0.3.0
+
 ## 0.1.4
 
 ### Patch Changes

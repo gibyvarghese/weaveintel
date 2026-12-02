@@ -18,6 +18,7 @@ export type {
   EmbeddingModelDescriptor,
   EmbeddingMode,
   ModelDescription,
+  ModelReasoningDescriptor,
   DiscoveredModel,
   PrivateEndpointAllowance,
   WireRequest,
@@ -42,7 +43,7 @@ export type {
 // Adapters
 export { openAICompatibleAdapter, toOpenAIMessages, type OpenAICompatibleAdapterOptions } from './adapters/openai-compatible.js';
 export { OPENAI_COMPATIBLE_PRESETS, azureOpenAIAdapter, azureFoundryAdapter, databricksAdapter, type OpenAICompatiblePreset } from './adapters/presets.js';
-export { bedrockAdapter, bedrockErrorOverride, toConverseMessages } from './adapters/bedrock/bedrock.js';
+export { bedrockAdapter, bedrockErrorOverride, toConverseMessages, describeBedrockModel, BEDROCK_MODEL_PRESETS, type BedrockModelPreset } from './adapters/bedrock/bedrock.js';
 export { wrappedFactoryAdapter, type WrappedFactoryAdapterOptions, type WrappedFactoryCredentials } from './adapters/wrapped.js';
 
 // Building blocks for adapters that live in other packages

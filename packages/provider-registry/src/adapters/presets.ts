@@ -29,13 +29,13 @@ export interface OpenAICompatiblePreset {
 }
 
 export const OPENAI_COMPATIBLE_PRESETS: readonly OpenAICompatiblePreset[] = [
-  { key: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', local: false, chat: true, embeddings: false, quirks: { tokenLimitParam: 'max_completion_tokens' } },
+  { key: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', local: false, chat: true, embeddings: false, quirks: { tokenLimitParam: 'max_completion_tokens', reasoningEffort: true } },
   { key: 'together', label: 'Together AI', baseUrl: 'https://api.together.ai/v1', local: false, chat: true, embeddings: true, quirks: { tokenLimitParam: 'max_tokens', embeddingSizeParam: 'none' } },
   { key: 'fireworks', label: 'Fireworks AI', baseUrl: 'https://api.fireworks.ai/inference/v1', local: false, chat: true, embeddings: true, quirks: { tokenLimitParam: 'max_tokens' } },
   { key: 'mistral', label: 'Mistral', baseUrl: 'https://api.mistral.ai/v1', local: false, chat: true, embeddings: true, quirks: { tokenLimitParam: 'max_tokens', embeddingSizeParam: 'output_dimension', streamUsage: false } },
   { key: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', local: false, chat: true, embeddings: true, quirks: { tokenLimitParam: 'max_tokens' } },
   { key: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', local: false, chat: true, embeddings: false, quirks: { tokenLimitParam: 'max_tokens' } },
-  { key: 'vllm', label: 'vLLM server', baseUrl: '', local: true, chat: true, embeddings: true, quirks: { tokenLimitParam: 'max_completion_tokens', auth: 'none', embeddingSizeParam: 'none' } },
+  { key: 'vllm', label: 'vLLM server', baseUrl: '', local: true, chat: true, embeddings: true, quirks: { tokenLimitParam: 'max_completion_tokens', auth: 'none', embeddingSizeParam: 'none', reasoningEffort: true } },
   { key: 'lmstudio', label: 'LM Studio', baseUrl: 'http://localhost:1234/v1', local: true, chat: true, embeddings: true, quirks: { tokenLimitParam: 'max_tokens', auth: 'none', embeddingSizeParam: 'none', streamUsage: false } },
   { key: 'ollama', label: 'Ollama (OpenAI-compatible address)', baseUrl: 'http://localhost:11434/v1', local: true, chat: true, embeddings: true, quirks: { tokenLimitParam: 'max_tokens', auth: 'none', toolChoice: false, embeddingSizeParam: 'none' } },
   { key: 'tei', label: 'Text Embeddings Inference', baseUrl: '', local: true, chat: false, embeddings: true, quirks: { auth: 'none', embeddingsPath: '/v1/embeddings', embeddingSizeParam: 'none', modelsPath: '', probePath: '/info' } },
@@ -74,6 +74,7 @@ export function azureOpenAIAdapter(): ProviderAdapter {
       embeddingsPath: '/openai/deployments/{model}/embeddings',
       modelsPath: '/openai/models',
       tokenLimitParam: 'max_completion_tokens',
+      reasoningEffort: true,
     },
   });
 }

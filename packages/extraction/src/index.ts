@@ -16,3 +16,5 @@ export * from './autofill.js';
 export * from './files/index.js';
 // File sources (links, OneDrive/SharePoint, Google Drive, Dropbox, Box, MCP; iCloud links only).
 export * from './sources/index.js';
+// Resolving words into exact values (dates/times in a zone, records read as the person, choices) and the resolve_value tool.
+export * from './resolve/index.js';

@@ -1,5 +1,23 @@
 # @weaveintel/notifications
 
+## 0.4.0
+
+### Minor Changes
+
+- f0f28dc: New subpath `@weaveintel/notifications/transports`: email, SMS and browser-push transports that take a `@weaveintel/connect` credential and send through the host's own outbound door. Email through SMTP (STARTTLS or implicit TLS, AUTH PLAIN, LOGIN or XOAUTH2, MIME with encoded headers; never signs in over an unencrypted connection), SendGrid, Postmark, Mailgun, Resend and Microsoft Graph; SMS through Twilio, Vonage and Sinch; Web Push with VAPID (RFC 8291 `aes128gcm` encryption and RFC 8292 signing, known push services only, `onGone` for expired subscriptions). `NOTIFICATION_PROVIDERS` describes each provider as data, and `transportFromConfig` builds a transport from a channel row.
+
+## 0.3.3
+
+### Patch Changes
+
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [d20ceb5]
+  - @weaveintel/core@0.4.0
+  - @weaveintel/resilience@0.1.4
+
 ## 0.3.2
 
 ### Patch Changes

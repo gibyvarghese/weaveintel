@@ -48,7 +48,8 @@ function skillSemanticDocument(skill: SkillDefinition): string {
     skill.summary,
     skill.purpose,
     skill.whenToUse,
-    skill.whenNotToUse,
+    // `whenNotToUse` is deliberately absent: its words describe messages that must NOT pick the skill, so they
+    // can never count as a match (0.2.2 counted them). They only lower the score, in `semanticScore`.
     skill.requiredContext,
     skill.helpfulContext,
     skill.reasoningGuidance,
@@ -62,8 +63,24 @@ function skillSemanticDocument(skill: SkillDefinition): string {
     skill.instructions,
     (skill.tags ?? []).join(' '),
     (skill.triggerPatterns ?? []).join('\n'),
+    exampleInputs(skill).join('\n'),
   ];
   return parts.filter(Boolean).join('\n');
+}
+
+/** The example messages that should pick the skill (`examples[].input`). */
+export function exampleInputs(skill: SkillDefinition): string[] {
+  return (skill.examples ?? []).map((e) => e.input?.trim() ?? '').filter((t) => t !== '');
+}
+
+/** The best cosine between the query and any one of `texts` (each scored on its own, not pooled). */
+function bestPhraseSimilarity(queryTf: Map<string, number>, texts: readonly string[]): number {
+  let best = 0;
+  for (const text of texts) {
+    const sim = cosineSimilarity(queryTf, termFrequency(tokenize(text)));
+    if (sim > best) best = sim;
+  }
+  return best;
 }
 
 /**
@@ -87,6 +104,14 @@ function triggerPatternBoost(query: string, skill: SkillDefinition): number {
   return Math.min(0.2, similarity * 0.35);
 }
 
+/**
+ * Lexical relevance of a skill to a query, 0..1.
+ *
+ * Positive evidence: the skill's narrative, its intent fields (name, summary, purpose, when to use, tags), its trigger
+ * phrases and its example messages (`examples[].input`, each compared on its own). Negative evidence, which can only
+ * LOWER the score: the `counterExamples` (messages that must not pick it) and the `whenNotToUse` text.
+ * A skill with no positive overlap at all scores 0 — `priority` only breaks ties between skills that matched.
+ */
 export function semanticScore(query: string, skill: SkillDefinition): number {
   const queryTf = termFrequency(tokenize(query));
   const docTf = termFrequency(tokenize(skillSemanticDocument(skill)));
@@ -95,7 +120,6 @@ export function semanticScore(query: string, skill: SkillDefinition): number {
     skill.summary,
     skill.purpose,
     skill.whenToUse,
-    skill.whenNotToUse,
     (skill.tags ?? []).join(' '),
   ].filter(Boolean).join('\n')));
   const nameTf = termFrequency(tokenize(skill.name));
@@ -105,9 +129,18 @@ export function semanticScore(query: string, skill: SkillDefinition): number {
   const name = cosineSimilarity(queryTf, nameTf);
 
   const weighted = (base * 0.5) + (intent * 0.35) + (name * 0.15);
-  const priorityBoost = Math.min(0.15, (skill.priority ?? 0) * 0.01);
   const triggerBoost = triggerPatternBoost(query, skill);
-  return Math.min(1, weighted + priorityBoost + triggerBoost);
+  const exampleBoost = Math.min(0.3, bestPhraseSimilarity(queryTf, exampleInputs(skill)) * 0.4);
+  const positive = weighted + triggerBoost + exampleBoost;
+  if (positive <= 0) return 0;
+
+  const counter = bestPhraseSimilarity(queryTf, skill.counterExamples ?? []);
+  const counterPenalty = Math.min(0.4, counter * 0.5);
+  const whenNot = skill.whenNotToUse ? cosineSimilarity(queryTf, termFrequency(tokenize(skill.whenNotToUse))) : 0;
+  const whenNotPenalty = Math.min(0.1, whenNot * 0.15);
+
+  const priorityBoost = Math.min(0.15, (skill.priority ?? 0) * 0.01);
+  return Math.max(0, Math.min(1, positive + priorityBoost - counterPenalty - whenNotPenalty));
 }
 
 export function semanticRationale(skill: SkillDefinition, query: string): string {

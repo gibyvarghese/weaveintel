@@ -91,29 +91,100 @@ async function withSpan<T>(
 /**
  * How the client reaches agents. By default the package's hardened fetch (SSRF guard, timeouts, size cap). A host
  * that has its own outbound door (address rules, an outbound log, per-connection credentials) passes `fetch`, and
- * `getHeaders` to add a credential per call (a bearer token from a connection, refreshed by the host).
+ * `getHeaders` to add a credential per call: a bearer token from a connection, or a token exchanged for the person
+ * the call runs as (on-behalf-of). The hook receives the call's `ExecutionContext`, so it can sign as that person.
+ *
+ * Secrets stay out of everything the client produces: the values `getHeaders` returns are scrubbed from every error
+ * message the client raises, a failing hook is reported without its own message, and URLs in errors and span
+ * attributes lose their query string and user info.
  */
 export interface A2AClientOptions {
   /** Replaces the hardened fetch for every call (discovery, messages, streams). The caller owns its safety. */
   readonly fetch?: ((input: string, init: RequestInit) => Promise<Response>) | undefined;
-  /** Headers added to every call to `url` (for example `authorization`). Called per request, so tokens can rotate. */
-  readonly getHeaders?: ((url: string) => Promise<Record<string, string>>) | undefined;
+  /**
+   * Headers added to every call to `url` (for example `authorization`). Called per request, so tokens can rotate.
+   * `ctx` is the call's execution context (the person, the tenant); it is absent only on a discovery made without one.
+   */
+  readonly getHeaders?: ((url: string, ctx?: ExecutionContext) => Promise<Record<string, string>>) | undefined;
+}
+
+/** The HTTP client: the core `A2AClient`, with discovery that can run under a caller's context (and credential). */
+export interface A2AHttpClient extends A2AClient {
+  /** Fetch and validate the agent card. `ctx`, when given, is passed to `getHeaders` (a card behind sign-in). */
+  discover(url: string, ctx?: ExecutionContext): Promise<AgentCard>;
 }
 
 interface ClientIo {
-  readonly fetch: (input: string, init: RequestInit) => Promise<Response>;
-  readonly stream: (input: string, init: RequestInit) => Promise<Response>;
+  readonly fetch: (input: string, init: RequestInit, ctx?: ExecutionContext) => Promise<Response>;
+  readonly stream: (input: string, init: RequestInit, ctx?: ExecutionContext) => Promise<Response>;
+}
+
+/** A URL safe to show in an error or a span: no user info, no query string, no fragment. */
+export function a2aSafeUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return url.split(/[?#]/)[0] ?? '';
+  }
+}
+
+/** Remove every secret value (header values of 4 characters or more) from a message. */
+function scrub(message: string, secrets: readonly string[]): string {
+  let out = message;
+  for (const s of secrets) {
+    if (s.length >= 4) out = out.split(s).join('[redacted]');
+    // A bearer value also appears without its scheme.
+    const bare = s.replace(/^(bearer|basic|token)\s+/i, '');
+    if (bare !== s && bare.length >= 4) out = out.split(bare).join('[redacted]');
+  }
+  return out;
+}
+
+function scrubbedError(err: unknown, secrets: readonly string[]): unknown {
+  if (secrets.length === 0) return err;
+  if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) return err;
+  const message = err instanceof Error ? err.message : String(err);
+  const clean = scrub(message, secrets);
+  if (err instanceof WeaveIntelError) {
+    if (clean === message) return err;
+    return new WeaveIntelError({ code: err.code, message: clean, ...(err.retryable !== undefined ? { retryable: err.retryable } : {}) });
+  }
+  return new WeaveIntelError({ code: 'PROTOCOL_ERROR', message: `A2A request failed: ${clean}` });
 }
 
 function clientIo(options: A2AClientOptions): ClientIo {
-  const withHeaders = async (url: string, init: RequestInit): Promise<RequestInit> => {
-    if (options.getHeaders === undefined) return init;
-    const extra = await options.getHeaders(url);
-    return { ...init, headers: { ...(init.headers as Record<string, string> | undefined), ...extra } };
+  const call = async (
+    send: (u: string, i: RequestInit) => Promise<Response>,
+    url: string,
+    init: RequestInit,
+    ctx: ExecutionContext | undefined,
+  ): Promise<Response> => {
+    let extra: Record<string, string> = {};
+    if (options.getHeaders !== undefined) {
+      try {
+        extra = await options.getHeaders(url, ctx);
+      } catch (err) {
+        // The hook's own message may carry a credential: report the failure, never its text.
+        if (err instanceof Error && err.name === 'AbortError') throw err;
+        throw new WeaveIntelError({ code: 'AUTH_FAILED', message: `A2A credential hook failed for ${a2aSafeUrl(url)}` });
+      }
+    }
+    const secrets = Object.values(extra).filter((v): v is string => typeof v === 'string' && v.length > 0);
+    const merged: RequestInit = secrets.length === 0 && Object.keys(extra).length === 0
+      ? init
+      : { ...init, headers: { ...(init.headers as Record<string, string> | undefined), ...extra } };
+    try {
+      return await send(url, merged);
+    } catch (err) {
+      throw scrubbedError(err, secrets);
+    }
   };
+  const defaultFetch = (u: string, i: RequestInit): Promise<Response> => a2aFetch(u, i);
+  const defaultStream = (u: string, i: RequestInit): Promise<Response> => a2aFetchStream(u, i);
   return {
-    fetch: async (url, init) => (options.fetch ?? ((u, i) => a2aFetch(u, i)))(url, await withHeaders(url, init)),
-    stream: async (url, init) => (options.fetch ?? ((u, i) => a2aFetchStream(u, i)))(url, await withHeaders(url, init)),
+    fetch: (url, init, ctx) => call(options.fetch ?? defaultFetch, url, init, ctx),
+    stream: (url, init, ctx) => call(options.fetch ?? defaultStream, url, init, ctx),
   };
 }
 
@@ -133,7 +204,7 @@ async function rpcPost<T>(
       headers: rpcHeaders(ctx),
       body,
       signal: ctx.signal,
-    });
+    }, ctx);
     if (!response.ok) {
       throw new WeaveIntelError({
         code: 'PROTOCOL_ERROR',
@@ -156,29 +227,29 @@ async function rpcPost<T>(
     }
   };
 
-  return withSpan(ctx, `a2a.client.${method}`, { 'a2a.method': method, 'a2a.agentUrl': agentUrl }, execute);
+  return withSpan(ctx, `a2a.client.${method}`, { 'a2a.method': method, 'a2a.agentUrl': a2aSafeUrl(agentUrl) }, execute);
 }
 
 // ─── HTTP-based A2A client (JSON-RPC 2.0) ────────────────────────────────────
 
-export function weaveA2AClient(options: A2AClientOptions = {}): A2AClient {
+export function weaveA2AClient(options: A2AClientOptions = {}): A2AHttpClient {
   const io = clientIo(options);
   return {
     // ── Discovery ───────────────────────────────────────────────────────────────
 
-    async discover(url: string): Promise<AgentCard> {
+    async discover(url: string, ctx?: ExecutionContext): Promise<AgentCard> {
       const base = url.replace(/\/$/, '');
       const v1Path = `${base}/.well-known/agent-card.json`;
       const legacyPath = `${base}/.well-known/agent.json`;
 
-      let response = await io.fetch(v1Path, { headers: { [A2A_VERSION_HEADER]: A2A_VERSION } });
+      let response = await io.fetch(v1Path, { headers: { [A2A_VERSION_HEADER]: A2A_VERSION }, ...(ctx?.signal ? { signal: ctx.signal } : {}) }, ctx);
       if (!response.ok && response.status === 404) {
-        response = await io.fetch(legacyPath, { headers: { [A2A_VERSION_HEADER]: A2A_VERSION } });
+        response = await io.fetch(legacyPath, { headers: { [A2A_VERSION_HEADER]: A2A_VERSION }, ...(ctx?.signal ? { signal: ctx.signal } : {}) }, ctx);
       }
       if (!response.ok) {
         throw new WeaveIntelError({
           code: 'PROTOCOL_ERROR',
-          message: `A2A discovery failed at ${v1Path}: HTTP ${response.status}`,
+          message: `A2A discovery failed at ${a2aSafeUrl(v1Path)}: HTTP ${response.status}`,
         });
       }
       const card = await response.json() as AgentCard;
@@ -186,7 +257,7 @@ export function weaveA2AClient(options: A2AClientOptions = {}): A2AClient {
       if (!card || typeof card.name !== 'string' || !card.name) {
         throw new WeaveIntelError({
           code: 'PROTOCOL_ERROR',
-          message: `A2A agent card from ${v1Path} is missing a valid "name" field`,
+          message: `A2A agent card from ${a2aSafeUrl(v1Path)} is missing a valid "name" field`,
         });
       }
 
@@ -195,7 +266,7 @@ export function weaveA2AClient(options: A2AClientOptions = {}): A2AClient {
       if (!cardEndpointUrl) {
         throw new WeaveIntelError({
           code: 'PROTOCOL_ERROR',
-          message: `A2A agent card from ${v1Path} has no "supportedInterfaces[0].url" or "url" field`,
+          message: `A2A agent card from ${a2aSafeUrl(v1Path)} has no "supportedInterfaces[0].url" or "url" field`,
         });
       }
 
@@ -213,7 +284,7 @@ export function weaveA2AClient(options: A2AClientOptions = {}): A2AClient {
         if (!cardEndpointUrl.startsWith('http')) return card; // non-http scheme (tests)
         throw new WeaveIntelError({
           code: 'PROTOCOL_ERROR',
-          message: `A2A agent card endpoint is not a valid URL: ${cardEndpointUrl}`,
+          message: `A2A agent card endpoint is not a valid URL: ${a2aSafeUrl(cardEndpointUrl)}`,
         });
       }
 
@@ -234,13 +305,13 @@ export function weaveA2AClient(options: A2AClientOptions = {}): A2AClient {
       const rpcReq = makeRpcRequest(A2A_METHODS.SEND_STREAMING_MESSAGE, params);
       const body = JSON.stringify(rpcReq);
 
-      const response = await withSpan(ctx, 'a2a.client.SendStreamingMessage', { 'a2a.method': 'SendStreamingMessage', 'a2a.agentUrl': agentUrl }, () =>
+      const response = await withSpan(ctx, 'a2a.client.SendStreamingMessage', { 'a2a.method': 'SendStreamingMessage', 'a2a.agentUrl': a2aSafeUrl(agentUrl) }, () =>
         io.stream(agentUrl, {
           method: 'POST',
           headers: rpcHeaders(ctx, { Accept: 'text/event-stream' }),
           body,
           signal: ctx.signal,
-        }),
+        }, ctx),
       );
 
       if (!response.ok || !response.body) {
@@ -279,13 +350,13 @@ export function weaveA2AClient(options: A2AClientOptions = {}): A2AClient {
 
     async *subscribeToTask(ctx: ExecutionContext, agentUrl: string, taskId: string): AsyncIterable<A2AStreamEvent> {
       const rpcReq = makeRpcRequest(A2A_METHODS.SUBSCRIBE_TO_TASK, { id: taskId });
-      const response = await withSpan(ctx, 'a2a.client.SubscribeToTask', { 'a2a.method': 'SubscribeToTask', 'a2a.agentUrl': agentUrl, 'a2a.taskId': taskId }, () =>
+      const response = await withSpan(ctx, 'a2a.client.SubscribeToTask', { 'a2a.method': 'SubscribeToTask', 'a2a.agentUrl': a2aSafeUrl(agentUrl), 'a2a.taskId': taskId }, () =>
         io.stream(agentUrl, {
           method: 'POST',
           headers: rpcHeaders(ctx, { Accept: 'text/event-stream' }),
           body: JSON.stringify(rpcReq),
           signal: ctx.signal,
-        }),
+        }, ctx),
       );
 
       if (!response.ok || !response.body) {

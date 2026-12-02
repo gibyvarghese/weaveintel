@@ -12,6 +12,10 @@ export {
   weaveOllamaConfig,
   weaveOllama,
   weaveOllamaEmbedding,
+  ollamaCapabilityProfile,
+  ollamaThink,
+  OLLAMA_MODEL_METADATA,
+  type OllamaModelMetadata,
   type OllamaProviderOptions,
 } from './ollama.js';
 

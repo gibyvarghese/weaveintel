@@ -20,8 +20,12 @@
 
 import { weaveAgent } from '@weaveintel/agents';
 import type { Agent, Model } from '@weaveintel/core';
-import { wrapModelForCua, type WrapModelForCuaOptions } from './wrap-model-for-cua.js';
-import { createCuaToolRegistry, type CuaToolRegistryOptions } from './cua-tool-registry.js';
+import {
+  wrapModelForCua,
+  createCuaToolRegistry,
+  type WrapModelForCuaOptions,
+  type CuaToolRegistryOptions,
+} from '@weaveintel/tools-computer';
 
 export interface CuaWeaveAgentConfig {
   /** Model to use (must support tool calls; CUA requires claude-opus-4-8+). */

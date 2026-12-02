@@ -1,5 +1,30 @@
 # @weaveintel/provider-anthropic
 
+## 0.2.0
+
+### Minor Changes
+
+- 5d3d3ce: Structured output now sends a schema Anthropic accepts: numeric, string-length and array-count bounds and a non-false `additionalProperties` are stripped before sending (the caller still validates against the full schema). When a model refuses a sampling setting (`temperature`, `top_p`, `top_k`) or a forced tool choice, the call is sent once more without it and the model is remembered for the process, so later calls skip it. New exports: `sanitizeOutputSchema`, `refusedSettings`, `resetRefusedSettings`, `refusalIn`.
+- adc6816: Typed reasoning and signed thinking replay, so tool loops with thinking on work.
+  - `request.reasoning` maps to `thinking` (`adaptive`, or `enabled` + `budget_tokens` on budget-only models, `disabled` / `between_tools` for off) and `output_config.effort`, following each model row; `metadata.thinking` still wins.
+  - `thinking` and `redacted_thinking` blocks come back as `reasoningParts` (`signed` with signature, `redacted` with data), tagged `anthropic` and the model; streams fold `signature_delta` into one `reasoningPart` when the block stops.
+  - Assistant turns replay those parts first, before text and `tool_use`; parts from other providers or models are dropped.
+  - `parallelToolCalls: false` sets `tool_choice.disable_parallel_tool_use`.
+  - Model rows declare `thinking` style and an `agentic` profile; `anthropicCapabilityProfile` returns it. New rows for Fable/Mythos, Opus 5.5, Sonnet 5.5 and the Opus 5 / 4.7 / 4.8 / Sonnet 5 / Haiku 5 families.
+
+### Patch Changes
+
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [d20ceb5]
+- Updated dependencies [9345001]
+- Updated dependencies [5cbd10d]
+  - @weaveintel/core@0.4.0
+  - @weaveintel/tools@0.3.0
+  - @weaveintel/resilience@0.1.4
+
 ## 0.1.3
 
 ### Patch Changes

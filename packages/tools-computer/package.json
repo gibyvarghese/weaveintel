@@ -1,0 +1,44 @@
+{
+  "name": "@weaveintel/tools-computer",
+  "version": "0.1.1",
+  "description": "Computer-use tools (screenshot, click, type, shell, file editor) for any weaveAgent, with the shared page-and-screen safety hooks: allowed hosts, effects per call, describable pending steps, credential references and untrusted output.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/**/*.spec.*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist *.tsbuildinfo"
+  },
+  "dependencies": {
+    "@weaveintel/core": "^0.4.0",
+    "@weaveintel/provider-anthropic": "^0.2.0",
+    "@weaveintel/tools": "^0.3.0"
+  },
+  "devDependencies": {
+    "@weaveintel/agents": "^0.4.0",
+    "vitest": "^3.2.6"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gibyvarghese/weaveintel.git",
+    "directory": "packages/tools-computer"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,5 +1,26 @@
 # @weaveintel/provider-llamacpp
 
+## 0.2.0
+
+### Minor Changes
+
+- adc6816: llama-server reasoning: `reasoning_format`, `<think>` stripping, and a host-declared agent part.
+  - A request with `reasoning` asks for `reasoning_format` (default `deepseek`); `off` sends `chat_template_kwargs.enable_thinking: false`.
+  - `reasoning_content` and inline `<think>` (streamed too; `thinkOpensImplicitly` for templates that open it) become one readable `text` part, never sent back.
+  - `parallelToolCalls` → `parallel_tool_calls`; options `reasoningFormat`, `thinkOpensImplicitly`, `agentic`; `llamacppCapabilityProfile`.
+
+### Patch Changes
+
+- Updated dependencies [adc6816]
+- Updated dependencies [634d6ab]
+- Updated dependencies [6820dc8]
+- Updated dependencies [65997db]
+- Updated dependencies [d20ceb5]
+- Updated dependencies [9345001]
+- Updated dependencies [5cbd10d]
+  - @weaveintel/core@0.4.0
+  - @weaveintel/tools@0.3.0
+
 ## 0.1.4
 
 ### Patch Changes

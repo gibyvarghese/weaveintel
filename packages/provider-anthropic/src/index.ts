@@ -63,3 +63,5 @@ export {
 // Content translation: every part is sent properly or refused with a typed error
 export { partToAnthropicBlock, buildAnthropicMessages, anthropicCapabilityProfile } from './anthropic-format.js';
 export type { AnthropicPartContext } from './anthropic-format.js';
+export { sanitizeOutputSchema, refusedSettings, resetRefusedSettings, refusalIn } from './anthropic-compat.js';
+export type { RefusedSetting } from './anthropic-compat.js';
