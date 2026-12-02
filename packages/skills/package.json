@@ -13,6 +13,11 @@
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./definitions": {
+      "import": "./dist/definitions/index.js",
+      "types": "./dist/definitions/index.d.ts",
+      "default": "./dist/definitions/index.js"
     }
   },
   "main": "./dist/index.js",
@@ -26,6 +31,7 @@
   "dependencies": {
     "@weaveintel/core": "^0.4.0",
     "@weaveintel/encryption": "^0.1.4",
+    "@weaveintel/prompts": "^0.2.5",
     "@weaveintel/retrieval": "^0.2.3"
   },
   "devDependencies": {
