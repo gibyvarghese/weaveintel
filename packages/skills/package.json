@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/skills",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Agent Skills capability — reusable named capability bundles that agents discover and apply automatically",
   "repository": {
     "type": "git",

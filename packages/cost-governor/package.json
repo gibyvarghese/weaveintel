@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/cost-governor",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "type": "module",
   "exports": {
     ".": {
@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "@weaveintel/core": "^0.4.0",
-    "@weaveintel/tools": "^0.3.0"
+    "@weaveintel/tools": "^0.4.0"
   },
   "peerDependencies": {
     "better-sqlite3": "^11.10.0",

@@ -1,5 +1,13 @@
 # @weaveintel/tools-computer
 
+## 0.1.2
+
+### Patch Changes
+
+- Updated dependencies [d0c607b]
+  - @weaveintel/tools@0.4.0
+  - @weaveintel/provider-anthropic@0.2.1
+
 ## 0.1.1
 
 ### Patch Changes

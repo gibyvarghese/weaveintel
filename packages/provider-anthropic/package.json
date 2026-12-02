@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/provider-anthropic",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Anthropic provider for weaveIntel — chat, tool use, vision, PDF, extended thinking, citations, batches, computer use",
   "repository": {
     "type": "git",
@@ -31,7 +31,7 @@
   "dependencies": {
     "@weaveintel/core": "^0.4.0",
     "@weaveintel/resilience": "^0.1.4",
-    "@weaveintel/tools": "^0.3.0"
+    "@weaveintel/tools": "^0.4.0"
   },
   "license": "MIT",
   "publishConfig": {

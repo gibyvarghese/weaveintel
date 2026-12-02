@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/live-agents",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Persistent autonomous agent primitives for weaveIntel",
   "type": "module",
   "main": "./dist/index.js",
@@ -37,7 +37,7 @@
     "@weaveintel/mcp-client": "^0.1.5",
     "@weaveintel/memory": "^0.1.5",
     "@weaveintel/observability": "^0.2.2",
-    "@weaveintel/tools": "^0.3.0",
+    "@weaveintel/tools": "^0.4.0",
     "better-sqlite3": "^11.10.0",
     "mongodb": "^6.16.0",
     "pg": "^8.13.1",
