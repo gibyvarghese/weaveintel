@@ -79,6 +79,38 @@ await dispatcher.notify(ctx, userId, tenantId,
 hardened fetch, only to https Microsoft webhook hosts. `createRecording*Transport` are test doubles.
 SMS sends the title and link by default, never the body; no channel sends `data`.
 
+## Real transports from a connection (`@weaveintel/notifications/transports`)
+
+The transports that make email, SMS and push actually leave, built from a channel row and the connection it names.
+Each takes a `@weaveintel/connect` credential and sends through the host's own outbound door (`send`), so egress
+rules, logging and timeouts stay the host's. The library holds no secret beyond the call and never puts a secret or
+a vendor's error text in an error.
+
+| Channel | Providers | Credential kinds |
+| --- | --- | --- |
+| Email | `smtp` (STARTTLS or TLS; AUTH PLAIN, LOGIN or XOAUTH2), `sendgrid`, `postmark`, `mailgun`, `resend`, `microsoft_graph` | `basic`, `api_key`, `bearer_token`, `oauth_client`, `oauth_refresh`, `jwt_bearer` (by provider) |
+| SMS | `twilio`, `vonage`, `sinch` | `basic`, `bearer_token`, `oauth_client` (by provider) |
+| Push | `web_push` (RFC 8030 / 8291 / 8292) | the VAPID key pair (`generateVapidKeys`) |
+
+```ts
+import { transportFromConfig } from '@weaveintel/notifications/transports';
+import { createEmailChannel } from '@weaveintel/notifications';
+
+// A channel row names a provider and a connection; the host opens the connection's credential and passes its door.
+const { channel, transport } = transportFromConfig({ provider: 'sendgrid', settings: {} }, { send, credential });
+const email = createEmailChannel({ transport, from: 'Service desk <desk@example.com>' });
+```
+
+- `NOTIFICATION_PROVIDERS` describes every provider as data (credential kinds, settings, the vendor reference) for a
+  set-up screen. A misconfigured row is refused when the transport is built (`TransportError`).
+- SMTP opens no socket itself: pass `connect`, which opens one through your door and can upgrade it to TLS. Nothing
+  is signed in or sent over an unencrypted connection.
+- Web Push encrypts each payload for the subscribing browser (`aes128gcm`, checked against the RFC 8291 example),
+  signs with VAPID, only posts to known push services (`DEFAULT_PUSH_SERVICE_HOSTS`), and calls `onGone` when a
+  subscription has expired. The channel's `render` still decides what the lock screen shows.
+
+Run it: [`examples/packages/notifications-transports.ts`](../../examples/packages/notifications-transports.ts).
+
 ## What's in the box
 
 | Group | Exports |
@@ -91,6 +123,7 @@ SMS sends the title and link by default, never the body; no channel sends `data`
 | Dispatcher | `createNotificationDispatcher` (with `SuppressionPolicy`, `DispatchResult`, `DispatchOptions`) |
 | In-app feed | `createInAppChannel`, `createInMemoryFeedStore`, `createPostgresNotificationFeedStore`, `INAPP_CHANNEL_ID`, `notificationFeedStoreContract` |
 | Bus subscriptions | `bindRunNotifications`, `bindTaskNotifications` |
+| Transports (`./transports`) | `transportFromConfig`, `NOTIFICATION_PROVIDERS`, `createSmtpTransport`, `createHttpEmailTransport`, `createHttpSmsTransport`, `createWebPushTransport`, `generateVapidKeys`, `encryptPushPayload`, `vapidAuthorization`, `TransportError` |
 
 ## License
 

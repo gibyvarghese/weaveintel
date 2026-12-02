@@ -26,14 +26,14 @@
     "worker": "tsx src/worker.ts"
   },
   "dependencies": {
-    "@weaveintel/core": "^0.3.1",
-    "@weaveintel/live-agents": "^0.1.5",
-    "@weaveintel/persistence": "^0.1.4",
+    "@weaveintel/core": "^0.4.0",
+    "@weaveintel/live-agents": "^0.1.6",
+    "@weaveintel/persistence": "^0.1.5",
     "pg": "^8.14.1"
   },
   "devDependencies": {
     "@types/pg": "^8.11.11",
-    "@weaveintel/testing": "^0.1.3"
+    "@weaveintel/testing": "^0.1.4"
   },
   "license": "MIT"
 }

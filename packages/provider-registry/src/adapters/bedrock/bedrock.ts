@@ -12,9 +12,19 @@
  * A provider row needs a `region`. The keys are slots: either `apiKey`
  * (a Bedrock API key) or `accessKeyId` + `secretAccessKey` (+ `sessionToken`
  * for temporary credentials).
+ *
+ * Reasoning (Claude on Bedrock): typed `request.reasoning` becomes
+ * `additionalModelRequestFields.thinking` (a token budget, or adaptive, as the
+ * model row's `reasoning.style` says). Returned `reasoningContent` blocks
+ * (`reasoningText` with its signature, or `redactedContent`) become reasoning
+ * parts tagged `bedrock` and the model id, and go back unchanged at the front of
+ * the assistant turn on the next request, which is what Bedrock needs to carry
+ * on a tool loop with thinking on. Known model families get their reasoning
+ * style and agent part from `BEDROCK_MODEL_PRESETS` (data); a host's own model
+ * row always wins.
  */
 
-import { WeaveIntelError, featureForPart, profileSupports, unsupportedPart, type Message, type ModelRequest, type ModelResponse, type StreamChunk, type ToolCall } from '@weaveintel/core';
+import { WeaveIntelError, agenticOf, featureForPart, profileSupports, replayableReasoning, unsupportedPart, type AgenticProfile, type ReasoningPart, type Message, type ModelRequest, type ModelResponse, type StreamChunk, type ToolCall } from '@weaveintel/core';
 import { malformed, parseJsonBody, trimTrailingSlashes } from '../../wire.js';
 import type {
   AdapterCall,
@@ -31,6 +41,74 @@ import { signRequest } from './sigv4.js';
 import { profileOfModel } from '../../profile.js';
 
 type Json = Record<string, unknown>;
+
+export const BEDROCK_PROVIDER = 'bedrock';
+
+/** What is known about a family of Bedrock models, matched on the model id (which may carry a region prefix). */
+export interface BedrockModelPreset {
+  readonly pattern: RegExp;
+  readonly reasoning?: ModelDescription['reasoning'];
+  readonly agentic?: AgenticProfile;
+}
+
+const claudeOnBedrock = (reasoningControl: AgenticProfile['reasoningControl']): AgenticProfile => ({
+  toolCalling: 'native',
+  parallelToolCalls: true,
+  forcedToolChoice: true,
+  toolBudget: 64,
+  structured: 'prompted',
+  reasoningControl,
+  reasoningReplay: 'signed',
+  promptCache: 'explicit',
+});
+
+/**
+ * Bedrock model families, as data. Written from the providers' public documentation (checked 2026-11-29); not
+ * exercised against the real service. `structured` is `prompted` because this adapter sends no output format.
+ */
+export const BEDROCK_MODEL_PRESETS: readonly BedrockModelPreset[] = [
+  // Claude 4.6 and later (and the 5 family): adaptive thinking.
+  { pattern: /anthropic\.claude-(?:[a-z]+-)?(?:4-[6-9]|5)/i, reasoning: { style: 'adaptive' }, agentic: claudeOnBedrock('adaptive') },
+  // Claude 3.7 and 4 to 4.5: a thinking token budget.
+  { pattern: /anthropic\.claude-(?:3-7-|[a-z]+-4)/i, reasoning: { style: 'budget' }, agentic: claudeOnBedrock('budget') },
+  // Older Claude: tools, no thinking.
+  { pattern: /anthropic\.claude/i, agentic: { ...claudeOnBedrock('none'), reasoningReplay: 'none', toolBudget: 32 } },
+];
+
+/** A model row filled in from the matching preset; whatever the row says itself wins. */
+export function describeBedrockModel(model: ModelDescription): ModelDescription {
+  const preset = BEDROCK_MODEL_PRESETS.find((p) => p.pattern.test(model.id));
+  if (!preset) return model;
+  return {
+    ...(preset.reasoning ? { reasoning: preset.reasoning } : {}),
+    ...(preset.agentic ? { agentic: preset.agentic } : {}),
+    ...model,
+  };
+}
+
+const EFFORT_BUDGET = { low: 2_048, medium: 8_192, high: 16_384 } as const;
+
+/** Converse blocks for reasoning parts that may go back (signed text, or redacted bytes). */
+function reasoningBlocks(parts: readonly ReasoningPart[]): Json[] {
+  const out: Json[] = [];
+  for (const p of parts) {
+    if (p.kind === 'signed' && p.signature) out.push({ reasoningContent: { reasoningText: { text: p.text ?? '', signature: p.signature } } });
+    else if (p.kind === 'redacted' && p.data) out.push({ reasoningContent: { redactedContent: p.data } });
+  }
+  return out;
+}
+
+/** A returned `reasoningContent` block as a part. */
+function reasoningPartOf(block: Json | undefined, modelId: string): ReasoningPart | undefined {
+  if (!block) return undefined;
+  const text = block['reasoningText'] as Json | undefined;
+  if (text) {
+    const signature = typeof text['signature'] === 'string' ? text['signature'] : undefined;
+    return { provider: BEDROCK_PROVIDER, model: modelId, kind: signature ? 'signed' : 'text', text: String(text['text'] ?? ''), ...(signature ? { signature } : {}) };
+  }
+  if (typeof block['redactedContent'] === 'string') return { provider: BEDROCK_PROVIDER, model: modelId, kind: 'redacted', data: block['redactedContent'] };
+  return undefined;
+}
 
 function label(call: AdapterCall): string {
   return call.provider.displayName ?? call.provider.id;
@@ -231,7 +309,9 @@ export function toConverseMessages(
       continue;
     }
     if (msg.role === 'assistant') {
-      const blocks = contentBlocks(call, model, msg, counter);
+      // Reasoning goes first in the turn, before text and toolUse, unchanged.
+      const replay = model.id ? replayableReasoning(msg.reasoning, BEDROCK_PROVIDER, model.id, agenticOf(profileOfModel(model)).reasoningReplay) : [];
+      const blocks = [...reasoningBlocks(replay), ...contentBlocks(call, model, msg, counter)];
       for (const tc of msg.toolCalls ?? []) blocks.push({ toolUse: { toolUseId: tc.id, name: tc.name, input: parseArguments(call, tc.arguments) } });
       push('assistant', blocks);
       continue;
@@ -239,6 +319,17 @@ export function toConverseMessages(
     push('user', contentBlocks(call, model, msg, counter));
   }
   return { system, messages: out };
+}
+
+/** The Anthropic-style `thinking` field for a typed reasoning request, as the model row's style allows. */
+function thinkingFor(model: ModelDescription, request: ModelRequest): Json | undefined {
+  const r = request.reasoning;
+  const style = model.reasoning?.style;
+  if (!r || r.mode === 'off' || !style) return undefined;
+  if (style === 'adaptive') return { type: 'adaptive' };
+  if (style !== 'budget') return undefined;
+  if (r.mode === 'auto' && r.budgetTokens === undefined && r.effort === undefined) return undefined;
+  return { type: 'enabled', budget_tokens: Math.max(1_024, r.budgetTokens ?? EFFORT_BUDGET[r.effort ?? 'medium']) };
 }
 
 function converseBody(call: AdapterCall, model: ModelDescription, request: ModelRequest): Json {
@@ -253,6 +344,13 @@ function converseBody(call: AdapterCall, model: ModelDescription, request: Model
   if (request.temperature !== undefined) inference['temperature'] = request.temperature;
   if (request.topP !== undefined) inference['topP'] = request.topP;
   if (request.stop && request.stop.length > 0) inference['stopSequences'] = [...request.stop];
+  const thinking = thinkingFor(model, request);
+  if (thinking) {
+    body['additionalModelRequestFields'] = { thinking };
+    const budget = Number(thinking['budget_tokens'] ?? 0);
+    // Bedrock needs the reply limit above the thinking budget.
+    if (budget > 0 && Number(inference['maxTokens'] ?? 0) <= budget) inference['maxTokens'] = budget + 1_024;
+  }
   if (Object.keys(inference).length > 0) body['inferenceConfig'] = inference;
   // Converse has no way to say "do not use a tool", so 'none' sends no tools at all.
   if (request.tools && request.tools.length > 0 && request.toolChoice !== 'none') {
@@ -387,7 +485,8 @@ export function bedrockAdapter(): ProviderAdapter {
 
     mapError: bedrockErrorOverride,
 
-    async generate(call, model, request): Promise<ModelResponse> {
+    async generate(call, row, request): Promise<ModelResponse> {
+      const model = describeBedrockModel(row);
       const res = await call.transport.send(await post(call, modelPath(model.id, 'converse'), converseBody(call, model, request)));
       const body = parseJsonBody<Json>(label(call), res.text);
       const message = (body['output'] as Json | undefined)?.['message'] as Json | undefined;
@@ -396,7 +495,10 @@ export function bedrockAdapter(): ProviderAdapter {
       let content = '';
       let reasoning = '';
       const toolCalls: ToolCall[] = [];
+      const reasoningParts: ReasoningPart[] = [];
       for (const block of blocks as Json[]) {
+        const part = reasoningPartOf(block['reasoningContent'] as Json | undefined, model.id);
+        if (part) reasoningParts.push(part);
         if (typeof block['text'] === 'string') content += block['text'];
         const use = block['toolUse'] as Json | undefined;
         if (use) toolCalls.push({ id: String(use['toolUseId'] ?? `call_${toolCalls.length}`), name: String(use['name'] ?? ''), arguments: JSON.stringify(use['input'] ?? {}) });
@@ -411,10 +513,14 @@ export function bedrockAdapter(): ProviderAdapter {
         usage: usageOf(body['usage'] as Json | undefined),
         model: model.id,
         ...(reasoning !== '' ? { reasoning } : {}),
+        ...(reasoningParts.length > 0 ? { reasoningParts } : {}),
       };
     },
 
-    async *stream(call, model, request): AsyncIterable<StreamChunk> {
+    async *stream(call, row, request): AsyncIterable<StreamChunk> {
+      const model = describeBedrockModel(row);
+      // Reasoning arrives in pieces per content block (text, then signature); a whole part is emitted when it stops.
+      const open = new Map<number, { text: string; signature: string; redacted?: string }>();
       const res = await call.transport.open(await post(call, modelPath(model.id, 'converse-stream'), converseBody(call, model, request), 'application/vnd.amazon.eventstream'));
       if (!res.body) throw malformed(label(call), 'the stream had no body');
       const decoder = new TextDecoder();
@@ -439,8 +545,27 @@ export function bedrockAdapter(): ProviderAdapter {
             if (typeof delta?.['text'] === 'string' && delta['text'] !== '') yield { type: 'text', text: delta['text'] };
             const input = (delta?.['toolUse'] as Json | undefined)?.['input'];
             if (typeof input === 'string' && input !== '') yield { type: 'tool_call', toolCall: { arguments: input } };
-            const thought = (delta?.['reasoningContent'] as Json | undefined)?.['text'];
+            const rc = delta?.['reasoningContent'] as Json | undefined;
+            if (rc) {
+              const index = Number(payload['contentBlockIndex'] ?? 0);
+              const acc = open.get(index) ?? { text: '', signature: '' };
+              if (typeof rc['text'] === 'string') acc.text += rc['text'];
+              if (typeof rc['signature'] === 'string') acc.signature += rc['signature'];
+              if (typeof rc['redactedContent'] === 'string') acc.redacted = (acc.redacted ?? '') + rc['redactedContent'];
+              open.set(index, acc);
+            }
+            const thought = rc?.['text'];
             if (typeof thought === 'string' && thought !== '') yield { type: 'reasoning', reasoning: thought };
+          } else if (event === 'contentBlockStop') {
+            const index = Number(payload['contentBlockIndex'] ?? 0);
+            const acc = open.get(index);
+            if (acc) {
+              open.delete(index);
+              const part = acc.redacted !== undefined
+                ? reasoningPartOf({ redactedContent: acc.redacted }, model.id)
+                : reasoningPartOf({ reasoningText: { text: acc.text, ...(acc.signature ? { signature: acc.signature } : {}) } }, model.id);
+              if (part) yield { type: 'reasoning', reasoningPart: part };
+            }
           } else if (event === 'metadata') {
             if (payload['usage']) yield { type: 'usage', usage: usageOf(payload['usage'] as Json) };
           }

@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/tools-enterprise",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "exports": {
     ".": {
@@ -16,9 +16,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@weaveintel/connect": "^0.4.0",
-    "@weaveintel/core": "^0.3.1",
-    "@weaveintel/tools": "^0.2.2"
+    "@weaveintel/connect": "^0.5.0",
+    "@weaveintel/core": "^0.4.0",
+    "@weaveintel/tools": "^0.3.0"
   },
   "devDependencies": {
     "vitest": "^3.2.6"

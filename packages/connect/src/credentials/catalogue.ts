@@ -3,8 +3,12 @@
  * here; a pack chooses among these; a workspace cannot add one. Each kind names its secret parts (sealed by the host,
  * never read back) and its setting parts (plain, shown, prefilled by a template).
  *
- * Kinds not yet built (FRAMEWORK 2.2 lists them): api_key_set, oauth_person, oauth_jwt_bearer, oauth_saml_bearer,
- * oauth_token_exchange, oauth_device, oauth_fapi, dpop_key, client_certificate, keystore, ws_trust_sts, aws_keys,
+ * PER-PERSON kinds (`oauth_person`, `oauth_token_exchange`, `oauth_jwt_bearer`, `oauth_saml_bearer`) never hold a
+ * person's token in the connection: the person's refresh token, identity-provider token, signing key or SAML
+ * assertion comes from a host port (`@weaveintel/connect/identity`), keyed by tenant, person and connection. They are
+ * applied only with a person on the call ({@link PERSON_KINDS}).
+ *
+ * Kinds not yet built (FRAMEWORK 2.2 lists them): api_key_set, oauth_device, oauth_fapi, dpop_key, client_certificate, keystore, ws_trust_sts, aws_keys,
  * aws_assume_role, aws_web_identity, gcp_service_account_key, workload_identity, private_key, oauth1_signed, ssh_key,
  * pgp_keys, kerberos_keytab, jwt_signing_key, signing_secret (inbound, see ../inbound), inbound_oidc, db_iam_token,
  * connection_string. Each arrives as a release of this file plus its applier and golden tests.
@@ -84,6 +88,58 @@ export const CREDENTIAL_KINDS = {
       { name: 'client_auth', label: 'Client sends its secret', default: 'client_secret_post', choices: ['client_secret_basic', 'client_secret_post'] },
     ],
   },
+  oauth_person: {
+    label: 'Each person connects their own account (OAuth sign-in per person)', secretParts: ['client_secret'], fetchesTokens: true,
+    settingParts: [
+      { name: 'client_id', label: 'Client id', required: true },
+      { name: 'token_url', label: 'Token address', required: true },
+      { name: 'scope', label: 'Scopes', default: '' },
+      { name: 'client_auth', label: 'Client sends its secret', default: 'client_secret_basic', choices: ['client_secret_basic', 'client_secret_post'] },
+      { name: 'authorize_url', label: 'Sign-in address', default: '' },
+      { name: 'pkce', label: 'Proof key (PKCE)', default: 'S256', choices: ['S256', 'none'] },
+      { name: 'resource', label: 'Resource the token is for', default: '' },
+    ],
+  },
+  oauth_token_exchange: {
+    label: 'The person’s own sign-in, exchanged (token exchange or on-behalf-of)', secretParts: ['client_secret'], fetchesTokens: true,
+    settingParts: [
+      { name: 'client_id', label: 'Client id', required: true },
+      { name: 'token_url', label: 'Token address', required: true },
+      // `rfc8693`: urn:ietf:params:oauth:grant-type:token-exchange. `on_behalf_of`: the JWT-bearer grant with
+      // requested_token_use=on_behalf_of, as some identity providers implement delegation.
+      { name: 'variant', label: 'Exchange style', default: 'rfc8693', choices: ['rfc8693', 'on_behalf_of'] },
+      { name: 'audience', label: 'Audience', default: '' },
+      { name: 'scope', label: 'Scopes', default: '' },
+      { name: 'resource', label: 'Resource the token is for', default: '' },
+      { name: 'subject_token_type', label: 'The person’s token is a', default: 'urn:ietf:params:oauth:token-type:access_token', choices: ['urn:ietf:params:oauth:token-type:access_token', 'urn:ietf:params:oauth:token-type:id_token', 'urn:ietf:params:oauth:token-type:jwt', 'urn:ietf:params:oauth:token-type:saml2'] },
+      { name: 'requested_token_type', label: 'Ask for a', default: '' },
+      { name: 'client_auth', label: 'Client sends its secret', default: 'client_secret_basic', choices: ['client_secret_basic', 'client_secret_post'] },
+    ],
+  },
+  oauth_jwt_bearer: {
+    label: 'A trusted account acting as a named user (signed JWT assertion)', secretParts: ['client_secret'], fetchesTokens: true,
+    settingParts: [
+      { name: 'client_id', label: 'Client id', required: true },
+      { name: 'token_url', label: 'Token address', required: true },
+      // The signing key lives in the host's key service; the library sees only a signer for this reference.
+      { name: 'key_ref', label: 'Signing key (reference in the key service)', required: true },
+      { name: 'issuer', label: 'Issuer (defaults to the client id)', default: '' },
+      { name: 'audience', label: 'Audience (defaults to the token address)', default: '' },
+      { name: 'scope', label: 'Scopes', default: '' },
+      { name: 'scope_in_assertion', label: 'Scopes go inside the assertion', default: 'no', choices: ['no', 'yes'] },
+      { name: 'client_auth', label: 'Client sends its secret', default: 'client_secret_post', choices: ['client_secret_basic', 'client_secret_post'] },
+    ],
+  },
+  oauth_saml_bearer: {
+    label: 'A trusted account acting as a named user (SAML assertion)', secretParts: ['client_secret'], fetchesTokens: true,
+    settingParts: [
+      { name: 'client_id', label: 'Client id', required: true },
+      { name: 'token_url', label: 'Token address', required: true },
+      { name: 'audience', label: 'Audience (defaults to the token address)', default: '' },
+      { name: 'scope', label: 'Scopes', default: '' },
+      { name: 'client_auth', label: 'Client sends its secret', default: 'client_secret_post', choices: ['client_secret_basic', 'client_secret_post'] },
+    ],
+  },
   mtls: {
     label: 'Client certificate (mutual TLS)', secretParts: ['client_key'], fetchesTokens: false,
     settingParts: [
@@ -106,6 +162,15 @@ export const CREDENTIAL_KINDS = {
 
 /** A kind this package can apply. */
 export type CredentialKindKey = keyof typeof CREDENTIAL_KINDS
+
+/** The kinds that act for ONE person: applied only with a person on the call, cached per tenant and person. */
+export const PERSON_KINDS = ['oauth_person', 'oauth_token_exchange', 'oauth_jwt_bearer', 'oauth_saml_bearer'] as const
+/** One per-person kind. */
+export type PersonCredentialKind = (typeof PERSON_KINDS)[number]
+/** Whether a kind acts for one person. */
+export function isPersonKind(kind: string): kind is PersonCredentialKind {
+  return (PERSON_KINDS as readonly string[]).includes(kind)
+}
 
 /** Whether a value names a kind in the catalogue. */
 export function isCredentialKind(v: unknown): v is CredentialKindKey {

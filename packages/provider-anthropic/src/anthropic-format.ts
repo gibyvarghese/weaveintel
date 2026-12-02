@@ -1,6 +1,7 @@
-import type { ContentPart, ModelCapabilityProfile, ModelRequest, ModelResponse, StreamChunk } from '@weaveintel/core';
-import { WeaveIntelError, profileFromCapabilities, unsupportedPart } from '@weaveintel/core';
+import type { AgenticProfile, ContentPart, ModelCapabilityProfile, ModelRequest, ModelResponse, ReasoningPart, StreamChunk } from '@weaveintel/core';
+import { WeaveIntelError, profileFromCapabilities, replayableReasoning, unsupportedPart } from '@weaveintel/core';
 import { resolveAnthropicModelMetadata } from './anthropic-models.js';
+import { ANTHROPIC_PROVIDER, blockToReasoningPart, reasoningToBlocks } from './anthropic-reasoning.js';
 import { anthropicAdapter, translate } from '@weaveintel/tools/schema';
 import type { AnthropicContentBlock } from './anthropic-types.js';
 import type { AnthropicSSEEvent } from './shared.js';
@@ -19,6 +20,8 @@ function mimeOf(mimeType: string | undefined, fallback: string): string {
 /** Who a refusal is about, for its message. */
 export interface AnthropicPartContext {
   readonly modelId?: string;
+  /** Whether earlier reasoning goes back to the model; default: the model row's `agentic.reasoningReplay`. */
+  readonly reasoningReplay?: AgenticProfile['reasoningReplay'];
 }
 
 function imageBlock(part: { url?: string; base64?: string; mimeType?: string; type: string }, who: AnthropicPartContext): AnthropicContentBlock {
@@ -81,11 +84,12 @@ export function partToAnthropicBlock(part: ContentPart, who: AnthropicPartContex
 /** What Anthropic chat models read, as a capability profile (Claude models with vision). */
 export function anthropicCapabilityProfile(modelId: string): ModelCapabilityProfile {
   const meta = resolveAnthropicModelMetadata(modelId);
-  return profileFromCapabilities(
+  const profile = profileFromCapabilities(
     meta.capabilities,
     { maxContextTokens: meta.contextWindow, maxOutputTokens: meta.maxOutputTokens },
     { documentMimeTypes: ['text/*'], imageMimeTypes: [...ANTHROPIC_IMAGE_TYPES], acceptsUrls: true },
   );
+  return meta.agentic ? { ...profile, agentic: meta.agentic } : profile;
 }
 
 export function buildAnthropicMessages(
@@ -94,6 +98,10 @@ export function buildAnthropicMessages(
 ): { system: string | AnthropicContentBlock[] | undefined; messages: AnthropicMessage[] } {
   let system: string | AnthropicContentBlock[] | undefined;
   const anthropicMessages: AnthropicMessage[] = [];
+  const replay = who.reasoningReplay ?? (who.modelId ? resolveAnthropicModelMetadata(who.modelId).agentic?.reasoningReplay : undefined) ?? 'none';
+  // Thinking blocks must come first in the assistant content, before text and tool_use.
+  const thinkingFor = (msg: ModelRequest['messages'][number]): AnthropicContentBlock[] =>
+    who.modelId ? reasoningToBlocks(replayableReasoning(msg.reasoning, ANTHROPIC_PROVIDER, who.modelId, replay)) : [];
 
   for (const msg of messages) {
     if (msg.role === 'system') {
@@ -122,11 +130,13 @@ export function buildAnthropicMessages(
 
     const role = msg.role === 'assistant' ? 'assistant' : 'user';
 
+    const thinking = role === 'assistant' ? thinkingFor(msg) : [];
+
     if (typeof msg.content === 'string') {
-      if (role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
-        const blocks: AnthropicContentBlock[] = [];
+      if (role === 'assistant' && ((msg.toolCalls && msg.toolCalls.length > 0) || thinking.length > 0)) {
+        const blocks: AnthropicContentBlock[] = [...thinking];
         if (msg.content) blocks.push({ type: 'text', text: msg.content });
-        for (const tc of msg.toolCalls) {
+        for (const tc of msg.toolCalls ?? []) {
           blocks.push({
             type: 'tool_use',
             id: tc.id,
@@ -139,7 +149,7 @@ export function buildAnthropicMessages(
         anthropicMessages.push({ role, content: msg.content });
       }
     } else {
-      const blocks: AnthropicContentBlock[] = msg.content.map((part) => partToAnthropicBlock(part, who));
+      const blocks: AnthropicContentBlock[] = [...thinking, ...msg.content.map((part) => partToAnthropicBlock(part, who))];
       if (role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
         for (const tc of msg.toolCalls) {
           blocks.push({
@@ -216,16 +226,24 @@ export function mapStopReason(reason: string | null | undefined): ModelResponse[
   }
 }
 
-export function parseResponse(raw: Record<string, unknown>): ModelResponse {
+/**
+ * Read a Messages API response. `modelId` (the model the request named) tags the reasoning parts, so the same
+ * id finds them again on replay; without it the returned `model` is used.
+ */
+export function parseResponse(raw: Record<string, unknown>, modelId?: string): ModelResponse {
   const content = raw['content'] as Array<Record<string, unknown>> | undefined;
   const usage = raw['usage'] as Record<string, number> | undefined;
 
   let textContent = '';
   let reasoning = '';
   const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
+  const reasoningParts: ReasoningPart[] = [];
+  const partModel = modelId ?? (raw['model'] ? String(raw['model']) : undefined);
 
   if (content) {
     for (const block of content) {
+      const part = blockToReasoningPart(block, partModel);
+      if (part) reasoningParts.push(part);
       switch (block['type']) {
         case 'text':
           textContent += String(block['text'] ?? '');
@@ -262,6 +280,7 @@ export function parseResponse(raw: Record<string, unknown>): ModelResponse {
     },
     model: String(raw['model'] ?? ''),
     reasoning: reasoning || undefined,
+    ...(reasoningParts.length > 0 ? { reasoningParts } : {}),
     metadata: {
       stopSequence: raw['stop_sequence'],
       cacheCreationInputTokens: cacheCreation,
@@ -271,13 +290,33 @@ export function parseResponse(raw: Record<string, unknown>): ModelResponse {
   };
 }
 
-export function* parseStreamEvent(evt: AnthropicSSEEvent): Iterable<StreamChunk> {
+/**
+ * What a stream has seen of the thinking block in progress, so a whole signed part can be emitted when the block
+ * stops (thinking text arrives as `thinking_delta`s, the signature as a `signature_delta`).
+ */
+export interface AnthropicStreamState {
+  readonly modelId?: string;
+  thinking?: { text: string; signature: string };
+}
+
+export function createAnthropicStreamState(modelId?: string): AnthropicStreamState {
+  return modelId ? { modelId } : {};
+}
+
+export function* parseStreamEvent(evt: AnthropicSSEEvent, state?: AnthropicStreamState): Iterable<StreamChunk> {
   const data = evt.data as Record<string, unknown>;
   const type = data['type'] as string;
 
   switch (type) {
     case 'content_block_start': {
       const block = data['content_block'] as Record<string, unknown>;
+      if (state && block['type'] === 'thinking') {
+        state.thinking = { text: String(block['thinking'] ?? ''), signature: String(block['signature'] ?? '') };
+      }
+      if (block['type'] === 'redacted_thinking') {
+        const part = blockToReasoningPart(block, state?.modelId);
+        if (part) yield { type: 'reasoning' as const, reasoningPart: part };
+      }
       if (block['type'] === 'text' && block['text']) {
         yield { type: 'text' as const, text: String(block['text']) };
       }
@@ -303,6 +342,7 @@ export function* parseStreamEvent(evt: AnthropicSSEEvent): Iterable<StreamChunk>
           yield { type: 'text' as const, text: String(delta['text']) };
           break;
         case 'thinking_delta':
+          if (state?.thinking) state.thinking.text += String(delta['thinking'] ?? '');
           yield { type: 'reasoning' as const, reasoning: String(delta['thinking']) };
           break;
         case 'input_json_delta':
@@ -314,7 +354,18 @@ export function* parseStreamEvent(evt: AnthropicSSEEvent): Iterable<StreamChunk>
         case 'citations_delta':
           break;
         case 'signature_delta':
+          if (state?.thinking) state.thinking.signature += String(delta['signature'] ?? '');
           break;
+      }
+      break;
+    }
+
+    case 'content_block_stop': {
+      if (state?.thinking) {
+        const { text, signature } = state.thinking;
+        state.thinking = undefined;
+        const part = blockToReasoningPart({ type: 'thinking', thinking: text, signature }, state.modelId);
+        if (part) yield { type: 'reasoning' as const, reasoningPart: part };
       }
       break;
     }

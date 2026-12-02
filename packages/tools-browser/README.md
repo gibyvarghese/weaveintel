@@ -26,6 +26,40 @@ console.log(article.title, article.textContent);
 const tools = createBrowserTools();   // Tool[] ready for a ToolRegistry
 ```
 
+## Safety hooks
+
+`createBrowserTools(options)` and `createAutomationTools(options)` take the shared hooks from
+`@weaveintel/tools/ui-safety` (the computer-use tools in `@weaveintel/tools-computer` take the same ones):
+
+- `allowedHosts`: opening, navigating or fetching off the list is refused. Fetch tools follow redirects one hop at a
+  time and refuse a hop off the list before fetching it; a browser session aborts main-frame navigations and
+  redirects off the list, and a page that still lands off it is cleared and the step refused.
+- Effects: open/navigate/snapshot/screenshot/hover/scroll/wait are `read-only`, fill/type/select are `write`, click
+  and press are `external-side-effect`. `confirmStep` holds anything not read-only; `describeStep` says what a pending
+  step will click or type and on which page.
+- Credentials: a password field is never filled from model text; pass `credentialRef` and the host's
+  `resolveCredential` fills the secret. Snapshots show password values as `********`.
+- Snapshots, screenshots and fetched pages come back marked `untrusted`.
+
+## Browsing as the person
+
+A browser session works an application with the person's own login, so it sees everything they can do there:
+
+- **Session owners.** Every session belongs to `{ tenantId, personId }` (from the call's `tenantId` and `userId`, or
+  `sessionOwner(ctx)`). A session id used by anyone else, including the same person in another tenant, is refused
+  (`refused: 'not_session_owner'`), by `BrowserPool.require(id, owner)` and again by the tools.
+- **Sealed sign-in state.** `BrowserStateStore` is the port for Playwright storage state per tenant + person + host,
+  with expiry. `createSealedBrowserStateStore({ seal, unseal, kv | runtime })` keeps it sealed with your seal (it
+  refuses to be built without one) and returns nothing once expired. `browser_open` restores the person's state for
+  the host (or their `identityProviderHosts` sessions, so SSO lets them straight in); `browser_save_cookies` saves
+  it and returns only `{ saved, host, expiresAt }`. Cookie values never reach the model.
+- **Sign-in by the person.** `browser_handoff_request` with `kind: 'sign_in'` records a durable handoff
+  (`handoffStore`) for the owner, with a `liveView` URL where the person signs in and does MFA themselves.
+  `browser_handoff_resume` answers `waiting` until the host calls `markHandoffCompleted` (or
+  `completePendingHandoff` in memory), then saves the person's sign-in. The model never types a password.
+- Login and SSO steps are `external-side-effect` (held by `confirmStep`); the allowed hosts are checked after them;
+  pages come back untrusted.
+
 ## What's in the box
 
 | Export | What it does |
@@ -33,9 +67,11 @@ const tools = createBrowserTools();   // Tool[] ready for a ToolRegistry
 | `fetchPage(url, opts?)` | Fetch a page's HTML/text |
 | `readability(html, url)` | Strip a page down to its readable article |
 | `extractContent`, `scrape`, `parseSitemap` | Structured extraction, scraping, sitemap parsing |
-| `createBrowserTools()` | Fetch/extract/read tools as a `Tool[]` |
-| `createAutomationTools()` | Real-browser click/type/navigate tools (Playwright) |
-| `createBrowserAuthTools()`, `BrowserAuthProvider` | Logged-in browsing (form/cookie/OAuth/SSO hand-off) |
+| `createBrowserTools(options?)` | Fetch/extract/read tools as `UiTool[]` (`allowedHosts`, `fetchPage`) |
+| `createAutomationTools(options?)` | Real-browser click/type/navigate tools (Playwright), with the safety hooks and an injectable `pool` |
+| `createBrowserAuthTools(options?)`, `BrowserAuthProvider` | Logged-in browsing (form/cookie/OAuth/SSO, person sign-in handoff), owner-checked |
+| `createSealedBrowserStateStore`, `BrowserStateStore`, `SessionOwner` | Sealed sign-in state per tenant + person + host; session owners |
+| `createDurableBrowserHandoffStore`, `markHandoffCompleted` | Durable handoffs the person completes |
 | `BrowserPool`, `BrowserSession`, `captureSnapshot` | Lower-level session pooling and page snapshots |
 | `isBrowserAutomationAvailable()` | Check whether Playwright is installed before automating |
 

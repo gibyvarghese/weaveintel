@@ -1,6 +1,6 @@
 {
   "name": "@weaveintel/identity",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Identity, delegation, and access-control runtime",
   "repository": {
     "type": "git",
@@ -37,8 +37,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@weaveintel/core": "^0.3.0",
-    "@weaveintel/persistence": "^0.1.4"
+    "@weaveintel/core": "^0.4.0",
+    "@weaveintel/persistence": "^0.1.5"
   },
   "devDependencies": {
     "vitest": "^3.2.6",

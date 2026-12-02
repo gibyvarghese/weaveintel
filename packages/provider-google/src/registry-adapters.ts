@@ -40,6 +40,10 @@ import {
   mapFinishReason,
   parseCandidate,
   parseUsage,
+  geminiReasoningParts,
+  geminiThinkingConfig,
+  resolveGeminiMetadata,
+  GOOGLE_PROVIDER,
   type GeminiContent,
 } from './google-format.js';
 
@@ -74,8 +78,9 @@ function invalid(call: AdapterCall, message: string): WeaveIntelError {
  * The body of a `generateContent` call. Tool results go back as a `user` turn
  * (the documented shape), and several results in a row share one turn.
  */
-export function googleChatBody(request: ModelRequest): Json {
-  const { contents, systemInstruction } = buildGeminiRequest(request);
+export function googleChatBody(request: ModelRequest, modelId?: string): Json {
+  // With the model id, earlier thought signatures go back on their parts and typed reasoning becomes thinkingConfig.
+  const { contents, systemInstruction } = buildGeminiRequest(request, modelId ? { modelId } : {});
   const turns: GeminiContent[] = [];
   for (const turn of contents) {
     const isToolResult = turn.role === 'function';
@@ -96,6 +101,8 @@ export function googleChatBody(request: ModelRequest): Json {
   } else if (request.responseFormat?.type === 'json_object') {
     generationConfig['responseMimeType'] = 'application/json';
   }
+  const thinkingConfig = modelId ? geminiThinkingConfig(resolveGeminiMetadata(modelId), request.reasoning) : undefined;
+  if (thinkingConfig) generationConfig['thinkingConfig'] = thinkingConfig;
 
   const body: Json = { contents: turns };
   if (systemInstruction) body['systemInstruction'] = systemInstruction;
@@ -121,11 +128,13 @@ function readReply(call: AdapterCall, model: ModelDescription, text: string): Mo
   }
   const parsed = parseCandidate(candidate);
   // Google gives tool calls no id; make one that is unique within the reply.
-  const toolCalls = parsed.toolCalls.map((tc, i) => ({ ...tc, id: `call_${i}_${tc.name}` }));
+  const toolCalls = parsed.toolCalls.map((tc, i) => ({ id: `call_${i}_${tc.name}`, name: tc.name, arguments: tc.arguments }));
+  const reasoningParts = geminiReasoningParts(parsed, toolCalls.map((t) => t.id), model.id);
   return {
     id: String(raw['responseId'] ?? ''),
     content: parsed.text,
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    ...(reasoningParts.length > 0 ? { reasoningParts } : {}),
     finishReason: toolCalls.length > 0 ? 'tool_calls' : mapFinishReason(parsed.finishReason),
     usage: parseUsage(raw),
     model: typeof raw['modelVersion'] === 'string' ? raw['modelVersion'] : model.id,
@@ -133,7 +142,7 @@ function readReply(call: AdapterCall, model: ModelDescription, text: string): Mo
   };
 }
 
-async function* readStream(call: AdapterCall, body: ReadableStream<Uint8Array> | null): AsyncIterable<StreamChunk> {
+async function* readStream(call: AdapterCall, body: ReadableStream<Uint8Array> | null, modelId: string): AsyncIterable<StreamChunk> {
   if (!body) throw malformed(label(call), 'the stream had no body');
   let toolIndex = 0;
   let usage: ModelResponse['usage'] | undefined;
@@ -157,8 +166,11 @@ async function* readStream(call: AdapterCall, body: ReadableStream<Uint8Array> |
     const parsed = parseCandidate(candidate);
     if (parsed.reasoning !== '') yield { type: 'reasoning', reasoning: parsed.reasoning };
     if (parsed.text !== '') yield { type: 'text', text: parsed.text };
+    if (parsed.textSignature) yield { type: 'reasoning', reasoningPart: { provider: GOOGLE_PROVIDER, model: modelId, kind: 'signed', signature: parsed.textSignature } };
     for (const tc of parsed.toolCalls) {
-      yield { type: 'tool_call', toolCall: { id: `call_${toolIndex}_${tc.name}`, name: tc.name, arguments: tc.arguments } };
+      const id = `call_${toolIndex}_${tc.name}`;
+      yield { type: 'tool_call', toolCall: { id, name: tc.name, arguments: tc.arguments } };
+      if (tc.signature) yield { type: 'reasoning', reasoningPart: { provider: GOOGLE_PROVIDER, model: modelId, kind: 'signed', signature: tc.signature, ref: id } };
       toolIndex += 1;
     }
     if (chunk['usageMetadata']) usage = parseUsage(chunk);
@@ -259,13 +271,13 @@ export function geminiAdapter(): ProviderAdapter {
     mapError: googleErrorOverride,
 
     async generate(call, model, request): Promise<ModelResponse> {
-      const res = await call.transport.send(await post(call, model.id, 'generateContent', googleChatBody(request)));
+      const res = await call.transport.send(await post(call, model.id, 'generateContent', googleChatBody(request, model.id)));
       return readReply(call, model, res.text);
     },
 
     async *stream(call, model, request): AsyncIterable<StreamChunk> {
-      const res = await call.transport.open(await post(call, model.id, 'streamGenerateContent?alt=sse', googleChatBody(request)));
-      yield* readStream(call, res.body);
+      const res = await call.transport.open(await post(call, model.id, 'streamGenerateContent?alt=sse', googleChatBody(request, model.id)));
+      yield* readStream(call, res.body, model.id);
     },
 
     async embed(call, model, input): Promise<AdapterEmbedOutput> {
@@ -428,13 +440,13 @@ export function vertexAdapter(): ProviderAdapter {
     mapError: googleErrorOverride,
 
     async generate(call, model, request): Promise<ModelResponse> {
-      const res = await call.transport.send(await post(call, model.id, 'generateContent', googleChatBody(request)));
+      const res = await call.transport.send(await post(call, model.id, 'generateContent', googleChatBody(request, model.id)));
       return readReply(call, model, res.text);
     },
 
     async *stream(call, model, request): AsyncIterable<StreamChunk> {
-      const res = await call.transport.open(await post(call, model.id, 'streamGenerateContent?alt=sse', googleChatBody(request)));
-      yield* readStream(call, res.body);
+      const res = await call.transport.open(await post(call, model.id, 'streamGenerateContent?alt=sse', googleChatBody(request, model.id)));
+      yield* readStream(call, res.body, model.id);
     },
 
     async embed(call, model, input): Promise<AdapterEmbedOutput> {

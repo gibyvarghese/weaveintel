@@ -7,7 +7,8 @@
  * and `document:<mime type>` for each other file type it reads natively). This
  * turns that list into the shared `ModelCapabilityProfile` from core, so
  * routers and adapters judge content the same way. Anything not listed is not
- * supported: profiles fail closed.
+ * supported: profiles fail closed. The row's `agentic` part (how it behaves as
+ * an agent) is carried over as written.
  */
 
 import type { ModelCapabilityProfile } from '@weaveintel/core';
@@ -28,6 +29,7 @@ export function profileOfModel(model: ModelDescription): ModelCapabilityProfile 
     ...(model.kind === 'embedding' && model.embedding
       ? { embedding: { dimensions: model.embedding.nativeDimensions, inputs: ['text'] as const } }
       : {}),
+    ...(model.agentic ? { agentic: model.agentic } : {}),
     source: 'declared',
   };
 }

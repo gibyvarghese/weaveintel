@@ -43,6 +43,7 @@ import { WeaveIntelError, profileFeatures, profileSupports, requiredFeatures } f
 import type { ModelCapabilityProfile, ModelRequest } from '@weaveintel/core';
 import { createCircuitBreaker, PROVIDER_RESILIENCE_DEFAULTS } from '@weaveintel/resilience';
 import type { CircuitBreaker, CircuitState } from '@weaveintel/resilience';
+import { agenticShortfall, mergeAgenticNeeds, type AgenticNeeds } from './agentic-needs.js';
 
 // ─── Data the host stores (plain, serialisable rows) ─────────
 
@@ -93,6 +94,11 @@ export interface RouteStep {
 export interface RouteNeeds {
   readonly capabilities?: readonly string[];
   readonly minContextTokens?: number;
+  /**
+   * Agent minimums, checked against each target's `profile.agentic` (a target with no agent profile counts as the
+   * weakest agent). Rule and request needs combine: the stricter of each wins.
+   */
+  readonly agentic?: AgenticNeeds;
 }
 
 /** "For this purpose, try these models in this order, within these limits." */
@@ -141,6 +147,7 @@ export type DropReason =
   | 'provider_not_allowed'
   | 'region_not_allowed'
   | 'missing_capability'
+  | 'agentic_shortfall'
   | 'context_too_small'
   | 'over_cost_ceiling'
   | 'too_slow'
@@ -370,6 +377,7 @@ interface JudgeContext {
   readonly dataRule: DataRule | undefined;
   readonly capabilities: readonly string[];
   readonly minContextTokens: number | undefined;
+  readonly agentic: AgenticNeeds | undefined;
   /** For embedding routes: the vector space this step would have to match, and its own. */
   readonly spaces: { readonly own: string; readonly route: string } | undefined;
   readonly latencyMs: number | undefined;
@@ -412,6 +420,7 @@ export function needsForRequest(
   return {
     capabilities,
     ...(extra?.minContextTokens !== undefined ? { minContextTokens: extra.minContextTokens } : {}),
+    ...(extra?.agentic !== undefined ? { agentic: extra.agentic } : {}),
   };
 }
 
@@ -484,6 +493,17 @@ function judgeTarget(target: RouteTarget, ctx: JudgeContext): Verdict | undefine
     return {
       dropped: 'missing_capability',
       detail: `missing capability: ${missing.join(', ')}`,
+      aside: phrase,
+      clause: phrase,
+    };
+  }
+
+  const short = agenticShortfall(target.profile, ctx.agentic);
+  if (short.length > 0) {
+    const phrase = `does not offer ${joinList(short)}`;
+    return {
+      dropped: 'agentic_shortfall',
+      detail: target.profile?.agentic ? `agent profile lacks: ${short.join(', ')}` : `no agent profile is recorded for this model, so it counts as the weakest agent (lacks: ${short.join(', ')})`,
       aside: phrase,
       clause: phrase,
     };
@@ -643,6 +663,7 @@ export function createRuleRouter(options: RuleRouterOptions): RuleRouter {
       (value): value is number => value !== undefined,
     );
     const minContextTokens = contextNeeds.length > 0 ? Math.max(...contextNeeds) : undefined;
+    const agentic = mergeAgenticNeeds(rule.needs?.agentic, request.needs?.agentic);
 
     // Step 2: walk the enabled steps in order and judge each one.
     const steps = rule.steps.filter((step) => step.enabled !== false).sort((a, b) => a.order - b.order);
@@ -696,6 +717,7 @@ export function createRuleRouter(options: RuleRouterOptions): RuleRouter {
         dataRule,
         capabilities,
         minContextTokens,
+        agentic,
         spaces,
         latencyMs: options.health?.(target.key)?.latencyMs ?? target.typicalLatencyMs,
         // Reading the state never uses up the trial call allowed after a cool-down.

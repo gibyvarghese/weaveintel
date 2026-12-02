@@ -6,6 +6,7 @@
     { "path": "../core" },
     { "path": "../agents" },
     { "path": "../live-agents" },
-    { "path": "../tools" }
+    { "path": "../tools" },
+    { "path": "../tools-computer" }
   ]
 }

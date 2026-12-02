@@ -9,9 +9,20 @@
  * Capability detection inspects the model id (e.g. `llama3.1`, `qwen2.5`,
  * `deepseek-r1`, `llava`) and assigns a conservative capability set. Operators
  * may override per-instance by passing `capabilities` in `OllamaProviderOptions`.
+ *
+ * Reasoning: typed `request.reasoning` becomes Ollama's `think` (true / false, or
+ * an effort word on models that take one), as the model row says. Thinking comes
+ * back in `message.thinking`, and older servers write it inline as
+ * `<think>...</think>`; both are moved out of the text into a readable `text`
+ * reasoning part. It is never sent back. When Ollama answers that a model "does
+ * not support tools", that becomes a typed `UnsupportedContentError` naming
+ * `tools`, so a router can pick another model.
  */
 
 import type {
+  AgenticProfile,
+  ModelCapabilityProfile,
+  ReasoningPart,
   Model,
   ModelInfo,
   ModelRequest,
@@ -32,6 +43,10 @@ import {
   normalizeError,
   deadlineSignal,
   unsupportedPart,
+  UnsupportedContentError,
+  createThinkTagFilter,
+  profileFromCapabilities,
+  splitThinkTags,
 } from '@weaveintel/core';
 import { weaveRegisterModel, weaveRegisterEmbedding } from '@weaveintel/core/models';
 import { openaiAdapter, translate } from '@weaveintel/tools/schema';
@@ -78,7 +93,7 @@ function composeRequestSignal(signal?: AbortSignal): AbortSignal {
   return AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS);
 }
 
-async function ollamaErrorFromResponse(res: Response): Promise<WeaveIntelError> {
+async function ollamaErrorFromResponse(res: Response, modelId?: string): Promise<WeaveIntelError> {
   const errorBody = await res.text().catch(() => '');
   let parsed: Record<string, unknown> = {};
   try {
@@ -87,6 +102,16 @@ async function ollamaErrorFromResponse(res: Response): Promise<WeaveIntelError> 
     // not JSON
   }
   const errorMessage = parsed['error'] ?? errorBody ?? `HTTP ${res.status}`;
+
+  // Ollama refuses tools for a model whose template has none: say so as a typed, routable error.
+  if (/does not support tools/i.test(String(errorMessage))) {
+    return new UnsupportedContentError({
+      capability: 'tools',
+      provider: 'ollama',
+      ...(modelId ? { modelId } : {}),
+      reason: 'the Ollama server says this model does not support tools',
+    });
+  }
 
   if (res.status === 404) {
     return new WeaveIntelError({
@@ -184,17 +209,52 @@ function buildOllamaTools(tools: ModelRequest['tools']): unknown[] | undefined {
 
 // ─── Capability detection ────────────────────────────────────
 
-interface OllamaModelMetadata {
+export interface OllamaModelMetadata {
   pattern: RegExp;
   capabilities: CapabilityId[];
   maxContextTokens: number;
+  /** How `think` is sent: `bool` (true / false) or `levels` (an effort word). Absent: the model does not think. */
+  think?: 'bool' | 'levels';
+  /** How the model behaves as an agent. Absent: unknown (the weakest agent). */
+  agentic?: AgenticProfile;
 }
 
-const OLLAMA_MODEL_METADATA: OllamaModelMetadata[] = [
+const LOCAL_TOOLS: CapabilityId[] = [Capabilities.Chat, Capabilities.Streaming, Capabilities.ToolCalling, Capabilities.StructuredOutput];
+const localAgent = (over: Partial<AgenticProfile> = {}): AgenticProfile => ({
+  toolCalling: 'native',
+  parallelToolCalls: false,
+  forcedToolChoice: false,
+  toolBudget: 8,
+  structured: 'json_schema',
+  reasoningControl: 'none',
+  reasoningReplay: 'none',
+  promptCache: 'none',
+  ...over,
+});
+
+export const OLLAMA_MODEL_METADATA: OllamaModelMetadata[] = [
   {
-    pattern: /(deepseek-r1|qwq|qwen3.*reasoner|o1)/i,
+    // gpt-oss: tools, and thinking set by an effort word.
+    pattern: /gpt-oss/i,
+    capabilities: [...LOCAL_TOOLS, Capabilities.Reasoning],
+    maxContextTokens: 128_000,
+    think: 'levels',
+    agentic: localAgent({ reasoningControl: 'effort', reasoningReplay: 'drop', toolBudget: 16 }),
+  },
+  {
+    // Qwen 3: tools, and thinking that can be switched on and off.
+    pattern: /qwen3/i,
+    capabilities: [...LOCAL_TOOLS, Capabilities.Reasoning],
+    maxContextTokens: 128_000,
+    think: 'bool',
+    agentic: localAgent({ reasoningControl: 'adaptive', reasoningReplay: 'drop', inlineThinkTags: true }),
+  },
+  {
+    pattern: /(deepseek-r1|qwq|o1)/i,
     capabilities: [Capabilities.Chat, Capabilities.Streaming, Capabilities.Reasoning],
     maxContextTokens: 128_000,
+    think: 'bool',
+    agentic: localAgent({ toolCalling: 'prompted', reasoningControl: 'always', reasoningReplay: 'drop', inlineThinkTags: true }),
   },
   {
     pattern: /(llava|bakllava|moondream|llama3\.2-vision|qwen2\.5-vl|minicpm-v)/i,
@@ -207,14 +267,10 @@ const OLLAMA_MODEL_METADATA: OllamaModelMetadata[] = [
     maxContextTokens: 32_768,
   },
   {
-    pattern: /(llama3(\.[12])?(:|$)|llama-3\.[12]|mistral|qwen2\.5|qwen3|phi[34]|firefunction|command-r)/i,
-    capabilities: [
-      Capabilities.Chat,
-      Capabilities.Streaming,
-      Capabilities.ToolCalling,
-      Capabilities.StructuredOutput,
-    ],
+    pattern: /(llama3(\.[12])?(:|$)|llama-3\.[12]|mistral|qwen2\.5|phi[34]|firefunction|command-r)/i,
+    capabilities: LOCAL_TOOLS,
     maxContextTokens: 128_000,
+    agentic: localAgent(),
   },
   {
     pattern: /(gemma|llama2|codellama|tinyllama|orca|vicuna)/i,
@@ -228,6 +284,21 @@ const OLLAMA_DEFAULT_METADATA: OllamaModelMetadata = {
   capabilities: [Capabilities.Chat, Capabilities.Streaming],
   maxContextTokens: 8_192,
 };
+
+/** What an Ollama model reads and does, as a capability profile (with the row's agent part). */
+export function ollamaCapabilityProfile(modelId: string): ModelCapabilityProfile {
+  const row = resolveOllamaMetadata(modelId);
+  const profile = profileFromCapabilities(row.capabilities, { maxContextTokens: row.maxContextTokens });
+  return row.agentic ? { ...profile, agentic: row.agentic } : profile;
+}
+
+/** The `think` value for a typed reasoning request, or undefined to leave the server default. */
+export function ollamaThink(row: OllamaModelMetadata, reasoning: ModelRequest['reasoning']): boolean | string | undefined {
+  if (!reasoning || !row.think) return undefined;
+  if (reasoning.mode === 'off') return row.think === 'levels' ? 'low' : false;
+  if (reasoning.mode === 'auto' && !reasoning.effort) return undefined;
+  return row.think === 'levels' ? (reasoning.effort ?? 'medium') : true;
+}
 
 function resolveOllamaMetadata(modelId: string): OllamaModelMetadata {
   return OLLAMA_MODEL_METADATA.find((m) => m.pattern.test(modelId)) ?? OLLAMA_DEFAULT_METADATA;
@@ -252,12 +323,25 @@ function mapDoneReason(reason: string | undefined): ModelResponse['finishReason'
 interface OllamaResponseMessage {
   role?: string;
   content?: string;
+  thinking?: string;
   tool_calls?: Array<{ function?: { name?: string; arguments?: Record<string, unknown> } }>;
+}
+
+/** Inline `<think>` blocks out of the text (older servers and templates write them there). */
+function splitInline(content: string): { text: string; thinking: string } {
+  if (!content.includes('<think>') && !content.includes('</think>')) return { text: content, thinking: '' };
+  return splitThinkTags(content);
+}
+
+/** Readable thinking, tagged `ollama`; never sent back to the model. */
+function thinkingPart(modelId: string, text: string): ReasoningPart {
+  return { provider: 'ollama', model: modelId, kind: 'text', text };
 }
 
 // ─── NDJSON streaming ────────────────────────────────────────
 
 async function* ollamaNdjsonStream(
+  modelId: string,
   url: string,
   body: unknown,
   headers: Record<string, string>,
@@ -269,7 +353,7 @@ async function* ollamaNdjsonStream(
     body: JSON.stringify(body),
     signal: composeRequestSignal(signal),
   });
-  if (!res.ok) throw await ollamaErrorFromResponse(res);
+  if (!res.ok) throw await ollamaErrorFromResponse(res, modelId);
 
   const reader = res.body?.getReader();
   if (!reader) {
@@ -355,6 +439,9 @@ export function weaveOllamaModel(
     const tools = buildOllamaTools(request.tools);
     if (tools) body['tools'] = tools;
 
+    const think = ollamaThink(detected, request.reasoning);
+    if (think !== undefined) body['think'] = think;
+
     if (request.responseFormat?.type === 'json_schema') {
       body['format'] = request.responseFormat.schema;
     } else if (request.responseFormat?.type === 'json_object') {
@@ -380,7 +467,7 @@ export function weaveOllamaModel(
           body: JSON.stringify(body),
           signal: composeRequestSignal(signal),
         });
-        if (!res.ok) throw await ollamaErrorFromResponse(res);
+        if (!res.ok) throw await ollamaErrorFromResponse(res, modelId);
         const raw = (await res.json()) as Record<string, unknown>;
 
         const message = (raw['message'] as OllamaResponseMessage | undefined) ?? {};
@@ -393,10 +480,14 @@ export function weaveOllamaModel(
           arguments: JSON.stringify(tc.function?.arguments ?? {}),
         }));
 
+        const split = splitInline(String(message.content ?? ''));
+        const thinking = [message.thinking ?? '', split.thinking].filter(Boolean).join('\n\n');
+
         return {
           id: '',
-          content: String(message.content ?? ''),
+          content: split.text,
           toolCalls: toolCalls && toolCalls.length > 0 ? toolCalls : undefined,
+          ...(thinking ? { reasoning: thinking, reasoningParts: [thinkingPart(modelId, thinking)] } : {}),
           finishReason: mapDoneReason(raw['done_reason'] as string | undefined),
           usage: {
             promptTokens,
@@ -422,10 +513,18 @@ export function weaveOllamaModel(
 
       return (async function* (): AsyncIterable<StreamChunk> {
         let toolIndex = 0;
-        for await (const chunk of ollamaNdjsonStream(`${baseUrl}/api/chat`, body, headers, signal)) {
+        const filter = createThinkTagFilter();
+        let thought = '';
+        for await (const chunk of ollamaNdjsonStream(modelId, `${baseUrl}/api/chat`, body, headers, signal)) {
           const message = chunk['message'] as OllamaResponseMessage | undefined;
+          if (message?.thinking) {
+            thought += message.thinking;
+            yield { type: 'reasoning' as const, reasoning: message.thinking };
+          }
           if (message?.content) {
-            yield { type: 'text' as const, text: String(message.content) };
+            const piece = filter.push(String(message.content));
+            if (piece.thinking) { thought += piece.thinking; yield { type: 'reasoning' as const, reasoning: piece.thinking }; }
+            if (piece.text) yield { type: 'text' as const, text: piece.text };
           }
           if (message?.tool_calls?.length) {
             for (const tc of message.tool_calls) {
@@ -440,6 +539,10 @@ export function weaveOllamaModel(
             }
           }
           if (chunk['done'] === true) {
+            const rest = filter.flush();
+            if (rest.thinking) { thought += rest.thinking; yield { type: 'reasoning' as const, reasoning: rest.thinking }; }
+            if (rest.text) yield { type: 'text' as const, text: rest.text };
+            if (thought) yield { type: 'reasoning' as const, reasoningPart: thinkingPart(modelId, thought) };
             const promptTokens = (chunk['prompt_eval_count'] as number | undefined) ?? 0;
             const completionTokens = (chunk['eval_count'] as number | undefined) ?? 0;
             if (promptTokens || completionTokens) {
