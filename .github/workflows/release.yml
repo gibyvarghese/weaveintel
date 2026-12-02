@@ -59,7 +59,7 @@ jobs:
         run: npm run build
 
       - name: Create Release PR or publish to npm
-        uses: changesets/action@v1
+        uses: changesets/action@v2
         with:
           version: npm run ci:version # applies changesets (opens the Version Packages PR)
           publish: npm run ci:publish # publishes when there are no pending changesets
