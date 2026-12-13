@@ -12,7 +12,7 @@ mappings, credential kinds) run by a small amount of generic, tested code.
 | `@weaveintel/connect/replay` | Record-and-replay exchanges for tests, with secret and personal-data scrubbing; recording a sandbox (`createRecordingSend`) only with `CONNECT_RECORD=1` |
 | `@weaveintel/connect/identity` | Whose identity a call runs under: the ordered ways a connection lists, `resolveCallIdentity`, identity-mapping verification, access definitions for the shared account, and the per-person credential ports |
 | `@weaveintel/connect/remote` | Remote MCP tools and A2A agent skills (0.3 and 1.0) as connector calls: pinned by fingerprint, drift refused before sending, same mapping rows and replay kit |
-| `@weaveintel/connect/sources` | Source adapters on the runner: OData (`$select`, `$filter` from typed inputs, `$top`, page size, `@odata.nextLink` paging); REST is the runner itself |
+| `@weaveintel/connect/sources` | Source adapters on the runner: OData (`$select`, `$filter` from typed inputs, `$top`, page size, `@odata.nextLink` paging); REST is the runner itself; `createQueryLanguageSource`: zero-copy tables whose filter is compiled from schemaWeave's condition tree with a pushdown dialect described as data (`JQL_DIALECT`, `SERVICENOW_DIALECT`, `ODATA_DIALECT`, or a pack's own checked by `checkDialect`), values as typed literals, the rest returned as `residual`, `readsAs: 'person'` never run under a shared account |
 
 **The network is always the caller's.** Nothing here opens a socket or calls `fetch`; a host passes a `Send` that
 goes through its own outbound door. **No expressions**: every transform, paging style, verifier and signing profile
