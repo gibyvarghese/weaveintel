@@ -37,6 +37,15 @@ describe('the shipped dialects are well formed data', () => {
   })
 })
 
+describe('a misspelt placeholder', () => {
+  it('is refused rather than sent as written', () => {
+    const typo: PushdownDialect = { ...JQL_DIALECT, key: 'typo', operators: { ...JQL_DIALECT.operators, '=': '{field} = {valeu}' }, not: 'not ({clase})' }
+    const problems = checkDialect(typo).join('\n')
+    expect(problems).toContain('The = template names {valeu}, which is not a placeholder')
+    expect(problems).toContain('The not template must hold {clause} once')
+  })
+})
+
 describe('every operator, in each shipped dialect', () => {
   const cases: readonly { readonly where: unknown; readonly jql: string; readonly sn: string; readonly odata: string }[] = [
     { where: rule('assignee', '=', 'acct-1'), jql: 'assignee = "acct-1"', sn: 'assigned_to=acct-1', odata: "assignee eq 'acct-1'" },

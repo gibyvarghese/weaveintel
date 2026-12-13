@@ -90,6 +90,11 @@ export interface QueryLanguageReading {
   readonly person?: PersonScope | undefined
   /** The connection's name, for sentences. */
   readonly label: string
+  /**
+   * The list operation as this reader's workspace has it (its connection's address, the workspace's own rows), when
+   * the host compiles it per read. Absent: the table's own.
+   */
+  readonly list?: QueryLanguageList | undefined
 }
 
 /**
@@ -174,7 +179,7 @@ export function createQueryLanguageSource(tables: readonly QueryLanguageTable[],
     const { filter, residual } = queryLanguageFilter(t, where)
     const input: Record<string, unknown> = { ...(t.fixedInput ?? {}) }
     if (filter !== undefined) input[t.filterInput] = filter
-    const op = queryLanguageOperation(t)
+    const op = queryLanguageOperation(reading.list === undefined ? t : { ...t, list: reading.list })
     const r = await runOperation({
       ...op, input, settings: reading.settings, credential: reading.credential, send: reading.send, label: t.label,
       ...(reading.choiceMaps === undefined ? {} : { choiceMaps: reading.choiceMaps }), ...(reading.person === undefined ? {} : { person: reading.person }),

@@ -219,6 +219,11 @@ export function operatorFitsType(operator: DialectOperator, type: SourceFieldTyp
 
 const count = (text: string, part: string): number => text.split(part).length - 1
 
+/** The `{word}` placeholders a template names that no dialect fills (a typo would otherwise be sent as written). */
+function unknownPlaceholders(template: string): string[] {
+  return [...template.matchAll(/\{[A-Za-z_]+\}/g)].map((m) => m[0]).filter((p) => !['{field}', '{value}', '{values}', '{clause}'].includes(p))
+}
+
 /**
  * What is wrong with a dialect a pack describes (empty when nothing). Checked when a pack is read.
  * @param dialect The dialect.
@@ -239,10 +244,11 @@ export function checkDialect(dialect: PushdownDialect): readonly string[] {
       if (p !== want && n > 0) out.push(`The ${op} template may not use ${p}.`)
     }
     if (CONTROL.test(template)) out.push(`The ${op} template holds a control character.`)
+    for (const p of unknownPlaceholders(template)) out.push(`The ${op} template names ${p}, which is not a placeholder ({field}, {value}, {values}).`)
   }
   for (const [name, template] of [['group', dialect.group], ['not', dialect.not]] as const) {
     if (template === undefined) continue
-    if (count(template, '{clause}') !== 1 || /\{(field|value|values)\}/.test(template)) out.push(`The ${name} template must hold {clause} once and nothing else in braces.`)
+    if (count(template, '{clause}') !== 1 || /\{(field|value|values)\}/.test(template) || unknownPlaceholders(template).length > 0) out.push(`The ${name} template must hold {clause} once and nothing else in braces.`)
   }
   if (dialect.and === '' || dialect.or === '') out.push('A dialect names the words that join an AND and an OR.')
   if (dialect.listSeparator === '') out.push('A dialect names what goes between the values of a list.')

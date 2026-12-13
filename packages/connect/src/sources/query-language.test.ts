@@ -144,6 +144,16 @@ describe('Jira issues, read in place with JQL', () => {
     expect(opened).toEqual(['issue', 'issue'])
   })
 
+  it('a reading may carry the list operation as its workspace has it: that address and those rows are used', async () => {
+    const urls: string[] = []
+    const send: QueryLanguageReading['send'] = async (q) => { urls.push(q.url); return { ok: true, status: 200, headers: {}, body: JSON.stringify({ issues: [{ key: 'ACME-1', fields: {} }] }) } }
+    const list = { ...issue.list, spec: { ...issue.list.spec, baseUrl: 'https://acme.atlassian.example.test', paging: { style: 'none' as const } } }
+    const src = createQueryLanguageSource([issue], { ...asPerson(send), list })
+    const { rows } = await src.query({ table: 'issue', where: mine })
+    expect(urls).toEqual(['https://acme.atlassian.example.test/rest/api/3/search/jql'])
+    expect(rows.map((r) => r['key'])).toEqual(['ACME-1'])
+  })
+
   it('is read-only and knows only its own tables', async () => {
     const src = createQueryLanguageSource([issue], asPerson(createReplaySend(JIRA).send))
     await expect(src.create('issue', { summary: 'x' })).rejects.toThrow('Jira issues is read in place here; records are added through its tools.')
