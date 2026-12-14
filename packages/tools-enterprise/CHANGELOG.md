@@ -1,5 +1,12 @@
 # @weaveintel/tools-enterprise
 
+## 0.2.4
+
+### Patch Changes
+
+- Updated dependencies [8c4a4a5]
+  - @weaveintel/connect@0.6.0
+
 ## 0.2.3
 
 ### Patch Changes
