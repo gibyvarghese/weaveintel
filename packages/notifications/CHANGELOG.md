@@ -1,5 +1,12 @@
 # @weaveintel/notifications
 
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [8c4a4a5]
+  - @weaveintel/connect@0.6.0
+
 ## 0.4.0
 
 ### Minor Changes
