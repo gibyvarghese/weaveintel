@@ -1,0 +1,222 @@
+{
+ "source": {
+  "kind": "documentation",
+  "ref": "Jira Cloud REST v3, POST /rest/api/3/search/jql (enhanced search: jql, fields, maxResults, nextPageToken, isLast); JQL reference (statusCategory, duedate, is EMPTY). Hand-made example values.",
+  "scrubbed": true
+ },
+ "exchanges": [
+  {
+   "name": "a person whose sign-in Jira no longer accepts",
+   "request": {
+    "method": "POST",
+    "url": "https://jira.example.test/rest/api/3/search/jql",
+    "json": {
+     "jql": "(project is not EMPTY) AND (assignee is EMPTY)",
+     "fields": [
+      "summary",
+      "status",
+      "issuetype",
+      "assignee",
+      "reporter",
+      "duedate",
+      "priority",
+      "project",
+      "updated"
+     ],
+     "maxResults": 2
+    },
+    "headers": {
+     "authorization": "Bearer tok-old"
+    }
+   },
+   "response": {
+    "status": 401,
+    "body": "{\"errorMessages\": [\"You are not authorized to perform this operation.\"]}"
+   }
+  },
+  {
+   "name": "my open issues, first page",
+   "request": {
+    "method": "POST",
+    "url": "https://jira.example.test/rest/api/3/search/jql",
+    "json": {
+     "jql": "(project is not EMPTY) AND (assignee = \"acct-mere\" AND statusCategory in (2, 4))",
+     "fields": [
+      "summary",
+      "status",
+      "issuetype",
+      "assignee",
+      "reporter",
+      "duedate",
+      "priority",
+      "project",
+      "updated"
+     ],
+     "maxResults": 2
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": "{\"issues\": [{\"id\": \"10001\", \"key\": \"OPS-1\", \"fields\": {\"summary\": \"VPN drops every hour\", \"status\": {\"name\": \"In Progress\", \"statusCategory\": {\"id\": 4, \"key\": \"indeterminate\", \"name\": \"In Progress\"}}, \"issuetype\": {\"name\": \"Task\"}, \"assignee\": {\"accountId\": \"acct-mere\", \"emailAddress\": \"mere@example.com\", \"displayName\": \"Mere\"}, \"reporter\": {\"accountId\": \"acct-ana\"}, \"duedate\": \"2026-12-12\", \"priority\": {\"name\": \"High\"}, \"project\": {\"key\": \"OPS\"}, \"updated\": \"2026-12-10T09:30:00.000+1300\"}}, {\"id\": \"10004\", \"key\": \"OPS-4\", \"fields\": {\"summary\": \"Printer on level 3\", \"status\": {\"name\": \"To Do\", \"statusCategory\": {\"id\": 2, \"key\": \"new\", \"name\": \"To Do\"}}, \"issuetype\": {\"name\": \"Task\"}, \"assignee\": {\"accountId\": \"acct-mere\", \"emailAddress\": \"mere@example.com\", \"displayName\": \"Mere\"}, \"reporter\": {\"accountId\": \"acct-ana\"}, \"duedate\": \"2026-12-20\", \"priority\": {\"name\": \"Medium\"}, \"project\": {\"key\": \"OPS\"}, \"updated\": \"2026-12-10T09:30:00.000+1300\"}}], \"nextPageToken\": \"page-2\", \"isLast\": false}"
+   }
+  },
+  {
+   "name": "my open issues, second page",
+   "request": {
+    "method": "POST",
+    "url": "https://jira.example.test/rest/api/3/search/jql",
+    "json": {
+     "jql": "(project is not EMPTY) AND (assignee = \"acct-mere\" AND statusCategory in (2, 4))",
+     "fields": [
+      "summary",
+      "status",
+      "issuetype",
+      "assignee",
+      "reporter",
+      "duedate",
+      "priority",
+      "project",
+      "updated"
+     ],
+     "maxResults": 2,
+     "nextPageToken": "page-2"
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": "{\"issues\": [{\"id\": \"10007\", \"key\": \"OPS-7\", \"fields\": {\"summary\": \"Laptop will not boot\", \"status\": {\"name\": \"To Do\", \"statusCategory\": {\"id\": 2, \"key\": \"new\", \"name\": \"To Do\"}}, \"issuetype\": {\"name\": \"Bug\"}, \"assignee\": {\"accountId\": \"acct-mere\", \"emailAddress\": \"mere@example.com\", \"displayName\": \"Mere\"}, \"reporter\": {\"accountId\": \"acct-ana\"}, \"duedate\": null, \"priority\": {\"name\": \"Highest\"}, \"project\": {\"key\": \"OPS\"}, \"updated\": \"2026-12-10T09:30:00.000+1300\"}}], \"isLast\": true}"
+   }
+  },
+  {
+   "name": "my overdue issues",
+   "request": {
+    "method": "POST",
+    "url": "https://jira.example.test/rest/api/3/search/jql",
+    "json": {
+     "jql": "(project is not EMPTY) AND (assignee = \"acct-mere\" AND statusCategory in (2, 4) AND duedate < \"2026-12-14\")",
+     "fields": [
+      "summary",
+      "status",
+      "issuetype",
+      "assignee",
+      "reporter",
+      "duedate",
+      "priority",
+      "project",
+      "updated"
+     ],
+     "maxResults": 2
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": "{\"issues\": [{\"id\": \"10001\", \"key\": \"OPS-1\", \"fields\": {\"summary\": \"VPN drops every hour\", \"status\": {\"name\": \"In Progress\", \"statusCategory\": {\"id\": 4, \"key\": \"indeterminate\", \"name\": \"In Progress\"}}, \"issuetype\": {\"name\": \"Task\"}, \"assignee\": {\"accountId\": \"acct-mere\", \"emailAddress\": \"mere@example.com\", \"displayName\": \"Mere\"}, \"reporter\": {\"accountId\": \"acct-ana\"}, \"duedate\": \"2026-12-12\", \"priority\": {\"name\": \"High\"}, \"project\": {\"key\": \"OPS\"}, \"updated\": \"2026-12-10T09:30:00.000+1300\"}}], \"isLast\": true}"
+   }
+  },
+  {
+   "name": "unassigned issues",
+   "request": {
+    "method": "POST",
+    "url": "https://jira.example.test/rest/api/3/search/jql",
+    "json": {
+     "jql": "(project is not EMPTY) AND (assignee is EMPTY)",
+     "fields": [
+      "summary",
+      "status",
+      "issuetype",
+      "assignee",
+      "reporter",
+      "duedate",
+      "priority",
+      "project",
+      "updated"
+     ],
+     "maxResults": 2
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": "{\"issues\": [{\"id\": \"10009\", \"key\": \"OPS-9\", \"fields\": {\"summary\": \"New starter needs a laptop\", \"status\": {\"name\": \"To Do\", \"statusCategory\": {\"id\": 2, \"key\": \"new\", \"name\": \"To Do\"}}, \"issuetype\": {\"name\": \"Task\"}, \"assignee\": null, \"reporter\": {\"accountId\": \"acct-ana\"}, \"duedate\": \"2026-12-15\", \"priority\": {\"name\": \"Medium\"}, \"project\": {\"key\": \"OPS\"}, \"updated\": \"2026-12-10T09:30:00.000+1300\"}}], \"isLast\": true}"
+   }
+  },
+  {
+   "name": "every issue, more pages than one read takes",
+   "request": {
+    "method": "POST",
+    "url": "https://jira.example.test/rest/api/3/search/jql",
+    "json": {
+     "jql": "project is not EMPTY",
+     "fields": [
+      "summary",
+      "status",
+      "issuetype",
+      "assignee",
+      "reporter",
+      "duedate",
+      "priority",
+      "project",
+      "updated"
+     ],
+     "maxResults": 2
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": "{\"issues\": [{\"id\": \"10001\", \"key\": \"OPS-1\", \"fields\": {\"summary\": \"VPN drops every hour\", \"status\": {\"name\": \"In Progress\", \"statusCategory\": {\"id\": 4, \"key\": \"indeterminate\", \"name\": \"In Progress\"}}, \"issuetype\": {\"name\": \"Task\"}, \"assignee\": {\"accountId\": \"acct-mere\", \"emailAddress\": \"mere@example.com\", \"displayName\": \"Mere\"}, \"reporter\": {\"accountId\": \"acct-ana\"}, \"duedate\": \"2026-12-12\", \"priority\": {\"name\": \"Medium\"}, \"project\": {\"key\": \"OPS\"}, \"updated\": \"2026-12-10T09:30:00.000+1300\"}}], \"nextPageToken\": \"page-2\", \"isLast\": false}"
+   }
+  },
+  {
+   "name": "every issue, page two of many",
+   "request": {
+    "method": "POST",
+    "url": "https://jira.example.test/rest/api/3/search/jql",
+    "json": {
+     "jql": "project is not EMPTY",
+     "fields": [
+      "summary",
+      "status",
+      "issuetype",
+      "assignee",
+      "reporter",
+      "duedate",
+      "priority",
+      "project",
+      "updated"
+     ],
+     "maxResults": 2,
+     "nextPageToken": "page-2"
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": "{\"issues\": [{\"id\": \"10004\", \"key\": \"OPS-4\", \"fields\": {\"summary\": \"Printer on level 3\", \"status\": {\"name\": \"To Do\", \"statusCategory\": {\"id\": 2, \"key\": \"new\", \"name\": \"To Do\"}}, \"issuetype\": {\"name\": \"Task\"}, \"assignee\": {\"accountId\": \"acct-mere\", \"emailAddress\": \"mere@example.com\", \"displayName\": \"Mere\"}, \"reporter\": {\"accountId\": \"acct-ana\"}, \"duedate\": \"2026-12-20\", \"priority\": {\"name\": \"Medium\"}, \"project\": {\"key\": \"OPS\"}, \"updated\": \"2026-12-10T09:30:00.000+1300\"}}], \"nextPageToken\": \"page-3\", \"isLast\": false}"
+   }
+  },
+  {
+   "name": "one issue by key",
+   "request": {
+    "method": "POST",
+    "url": "https://jira.example.test/rest/api/3/search/jql",
+    "json": {
+     "jql": "(project is not EMPTY) AND (key = \"OPS-7\")",
+     "fields": [
+      "summary",
+      "status",
+      "issuetype",
+      "assignee",
+      "reporter",
+      "duedate",
+      "priority",
+      "project",
+      "updated"
+     ],
+     "maxResults": 2
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": "{\"issues\": [{\"id\": \"10007\", \"key\": \"OPS-7\", \"fields\": {\"summary\": \"Laptop will not boot\", \"status\": {\"name\": \"To Do\", \"statusCategory\": {\"id\": 2, \"key\": \"new\", \"name\": \"To Do\"}}, \"issuetype\": {\"name\": \"Bug\"}, \"assignee\": {\"accountId\": \"acct-mere\", \"emailAddress\": \"mere@example.com\", \"displayName\": \"Mere\"}, \"reporter\": {\"accountId\": \"acct-ana\"}, \"duedate\": null, \"priority\": {\"name\": \"Highest\"}, \"project\": {\"key\": \"OPS\"}, \"updated\": \"2026-12-10T09:30:00.000+1300\"}}], \"isLast\": true}"
+   }
+  }
+ ]
+}

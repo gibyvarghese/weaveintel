@@ -1,0 +1,37 @@
+{
+ "source": {
+  "kind": "documentation",
+  "ref": "Microsoft Graph v1.0, List messages GET /me/messages ($filter on isRead and receivedDateTime, $select, $top, @odata.nextLink). Hand-made example values.",
+  "scrubbed": true
+ },
+ "exchanges": [
+  {
+   "name": "unread mail since the first, first page",
+   "request": {
+    "method": "GET",
+    "url": "https://graph.example.test/v1.0/me/messages?%24select=id%2Csubject%2CisRead%2CreceivedDateTime%2Cimportance%2Cfrom&%24filter=isRead+eq+false+and+receivedDateTime+ge+2026-12-01T00%3A00%3A00Z+and+%28importance+eq+%27high%27+or+importance+eq+%27normal%27%29&%24top=2",
+    "headers": {
+     "authorization": "Bearer tok-mere"
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": "{\"value\": [{\"id\": \"AAMk-1\", \"subject\": \"Change board on Thursday\", \"isRead\": false, \"receivedDateTime\": \"2026-12-11T20:15:00Z\", \"importance\": \"high\", \"from\": {\"emailAddress\": {\"address\": \"ana@example.com\"}}}, {\"id\": \"AAMk-2\", \"subject\": \"Lunch?\", \"isRead\": false, \"receivedDateTime\": \"2026-12-12T01:00:00Z\", \"importance\": \"normal\", \"from\": {\"emailAddress\": {\"address\": \"tom@example.com\"}}}], \"@odata.nextLink\": \"https://graph.example.test/v1.0/me/messages?%24select=id%2Csubject%2CisRead%2CreceivedDateTime%2Cimportance%2Cfrom&%24filter=isRead+eq+false+and+receivedDateTime+ge+2026-12-01T00%3A00%3A00Z+and+%28importance+eq+%27high%27+or+importance+eq+%27normal%27%29&%24top=2&%24skiptoken=two\"}"
+   }
+  },
+  {
+   "name": "unread mail since the first, second page",
+   "request": {
+    "method": "GET",
+    "url": "https://graph.example.test/v1.0/me/messages?%24select=id%2Csubject%2CisRead%2CreceivedDateTime%2Cimportance%2Cfrom&%24filter=isRead+eq+false+and+receivedDateTime+ge+2026-12-01T00%3A00%3A00Z+and+%28importance+eq+%27high%27+or+importance+eq+%27normal%27%29&%24top=2&%24skiptoken=two",
+    "headers": {
+     "authorization": "Bearer tok-mere"
+    }
+   },
+   "response": {
+    "status": 200,
+    "body": "{\"value\": [{\"id\": \"AAMk-3\", \"subject\": \"Your leave was approved\", \"isRead\": false, \"receivedDateTime\": \"2026-12-13T03:40:00Z\", \"importance\": \"normal\", \"from\": {\"emailAddress\": {\"address\": \"hr@example.com\"}}}]}"
+   }
+  }
+ ]
+}

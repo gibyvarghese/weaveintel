@@ -1,0 +1,37 @@
+{
+ "source": {
+  "kind": "documentation",
+  "ref": "ServiceNow Table API, GET /api/now/table/{tableName} (sysparm_query encoded query, sysparm_fields, sysparm_limit, sysparm_offset). Hand-made example values.",
+  "scrubbed": true
+ },
+ "exchanges": [
+  {
+   "name": "my urgent incidents, first page",
+   "request": {
+    "method": "GET",
+    "url": "https://acme.service-now.example.test/api/now/table/incident?sysparm_query=active%3Dtrue%5Eassigned_to%3Duser-mere%5EpriorityIN1%2C2&sysparm_fields=number%2Cshort_description%2Cstate%2Cassigned_to%2Cpriority%2Cdue_date%2Cactive&sysparm_limit=2&sysparm_offset=0"
+   },
+   "response": {
+    "status": 200,
+    "headers": {
+     "x-total-count": "3"
+    },
+    "body": "{\"result\": [{\"number\": \"INC0010001\", \"short_description\": \"Email is slow\", \"state\": \"2\", \"assigned_to\": \"user-mere\", \"priority\": \"1\", \"due_date\": \"2026-12-13 17:00:00\", \"active\": \"true\"}, {\"number\": \"INC0010004\", \"short_description\": \"Payroll export failed\", \"state\": \"1\", \"assigned_to\": \"user-mere\", \"priority\": \"2\", \"due_date\": \"\", \"active\": \"true\"}]}"
+   }
+  },
+  {
+   "name": "my urgent incidents, second page",
+   "request": {
+    "method": "GET",
+    "url": "https://acme.service-now.example.test/api/now/table/incident?sysparm_query=active%3Dtrue%5Eassigned_to%3Duser-mere%5EpriorityIN1%2C2&sysparm_fields=number%2Cshort_description%2Cstate%2Cassigned_to%2Cpriority%2Cdue_date%2Cactive&sysparm_limit=2&sysparm_offset=2"
+   },
+   "response": {
+    "status": 200,
+    "headers": {
+     "x-total-count": "3"
+    },
+    "body": "{\"result\": [{\"number\": \"INC0010009\", \"short_description\": \"Wi-Fi drops in the lobby\", \"state\": \"2\", \"assigned_to\": \"user-mere\", \"priority\": \"2\", \"due_date\": \"2026-12-16 09:00:00\", \"active\": \"true\"}]}"
+   }
+  }
+ ]
+}
