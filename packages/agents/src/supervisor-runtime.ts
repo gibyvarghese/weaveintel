@@ -158,11 +158,11 @@ export function buildSupervisorRuntime(opts: SupervisorRuntimeOptions): Supervis
   // think — explicit chain-of-thought
   tools.register(weaveTool<{ thought: string; reasoning_phase?: 'planning' | 'analysis' | 'reasoning' | 'synthesis' }>({
     name: 'think',
-    description: 'Use this tool to reason through the problem step-by-step. Write your thinking process before delegating or responding. Supports planning phase, analysis of requirements, reasoning about results, or synthesis of findings.',
+    description: 'Private notes: reason through the problem step by step before delegating or responding (planning, analysis of requirements, reasoning about results, synthesis of findings). Nobody but you sees these notes, so never write your answer here: once you know it, write the answer to the person as your reply.',
     parameters: {
       type: 'object',
       properties: {
-        thought: { type: 'string', description: 'Your explicit chain-of-thought reasoning. Be thorough and articulate your logic.' },
+        thought: { type: 'string', description: 'Your reasoning, briefly: what you know, what you still need, what you will do next. Not the answer itself; the person never sees it.' },
         reasoning_phase: {
           type: 'string',
           enum: ['planning', 'analysis', 'reasoning', 'synthesis'],
@@ -174,7 +174,9 @@ export function buildSupervisorRuntime(opts: SupervisorRuntimeOptions): Supervis
     async execute(args) {
       const phase = args.reasoning_phase ?? 'analysis';
       thinkingLog.push({ phase, thought: args.thought });
-      return `[${phase.toUpperCase()}] Logged: ${args.thought}`;
+      // Not echoed back: repeating the whole thought led a model (Claude Haiku 4.5) to treat it as already said and end
+      // its turn with an empty reply. The note is kept in the thinking log; the model is told what to do next.
+      return `[${phase.toUpperCase()}] Noted privately; the person has not seen it. Next: call a tool or delegate if you still need something, otherwise write your answer to the person as your reply.`;
     },
   }));
 
