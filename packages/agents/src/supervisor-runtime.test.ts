@@ -128,12 +128,13 @@ describe('buildSupervisorRuntime — interface', () => {
 // ── think tool ────────────────────────────────────────────────────────────────
 
 describe('think tool', () => {
-  it('returns a log string containing the thought', async () => {
+  it('returns the phase and what to do next, not the thought itself', async () => {
     const ctx = makeCtx();
     const rt = makeRuntime({ name: 'w', outputText: 'ok' });
     const result = await callTool(ctx, rt, 'think', { thought: 'I need to plan', reasoning_phase: 'planning' });
-    expect(result.content).toContain('I need to plan');
+    expect(result.content).not.toContain('I need to plan');
     expect(result.content).toContain('PLANNING');
+    expect(result.content).toContain('write your answer to the person as your reply');
   });
 
   it('defaults reasoning_phase to "analysis" when omitted', async () => {
@@ -294,7 +295,8 @@ describe('P1-1 regression — reset() clears per-run state', () => {
     // After reset, think should work without any accumulated state from before
     const result = await callTool(ctx, rt, 'think', { thought: 'post-reset thought' });
     expect(result.isError).toBeFalsy();
-    expect(result.content).toContain('post-reset thought');
+    // The thought is kept in the (private) log, not echoed back; the tool still answers with its phase.
+    expect(result.content).toContain('ANALYSIS');
   });
 
   it('reset() is idempotent — multiple resets without delegates do not break', async () => {

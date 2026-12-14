@@ -87,6 +87,18 @@ async function withObservedSpan<T>(
 
 // ─── Agent builder ───────────────────────────────────────────
 
+/** What a run that called tools and then replied with no text is asked (see `emptyReplyRetries`). @public */
+export const DEFAULT_EMPTY_REPLY_PROMPT =
+  'You have not written your answer yet: your reply was empty. Notes and plans in your tools are private, and the person has not seen them. Write your answer to the person now, as your reply.';
+
+/**
+ * True when a terminal reply is empty after the run has used tools, a request for the answer is still allowed, and a
+ * step remains to receive it.
+ */
+function shouldAskForEmptyReply(content: string, toolCallCount: number, asked: number, opts: ToolCallingAgentOptions, stepIdx: number, maxSteps: number): boolean {
+  return content.trim() === '' && toolCallCount > 0 && asked < (opts.emptyReplyRetries ?? 1) && stepIdx + 1 < maxSteps;
+}
+
 export interface ToolCallingAgentOptions {
   /** Model to use for generation */
   model: Model;
@@ -202,6 +214,18 @@ export interface ToolCallingAgentOptions {
    * that fails JSON validation.  Default: 1.
    */
   structuredOutputRetries?: number;
+  /**
+   * How many times a run that has called tools and then replies with NO text is asked once more for its answer.
+   * Default: 1. Set 0 to keep an empty reply as the result.
+   *
+   * Some models (seen with Claude Haiku 4.5 under a supervisor) write their answer into a tool such as `think` and
+   * then end the turn empty; the run would otherwise return `output: ''`. The model's provider recommends asking in a
+   * new user message rather than resending the empty turn, so the empty reply is NOT added to the conversation. It is
+   * only asked while a step remains, so a nudge never turns an empty answer into a step-limit failure.
+   */
+  emptyReplyRetries?: number;
+  /** The words of that request. Default {@link DEFAULT_EMPTY_REPLY_PROMPT}. */
+  emptyReplyPrompt?: string;
   /**
    * P2-3 — Context window management: when set, the agent trims or
    * summarises older conversation turns before each model call so the context
@@ -755,6 +779,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
       let resolvedCritic: Critic | undefined;
       // P2-2 — structured output state
       let structuredOutputRetryCount = 0;
+      let emptyReplyAsked = 0;
       let structuredOutputParsed: unknown;
       // P2-4 — tool retry options (resolved once, used in executeToolCall)
       const toolRetryOpts = opts.toolRetry;
@@ -996,6 +1021,13 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
           }
 
           // No tool calls — this is a terminal response.
+          // An empty reply after tools: ask once for the answer (`emptyReplyRetries`); the empty turn is not kept.
+          if (!isExpired(ctx) && shouldAskForEmptyReply(response.content ?? '', toolCallCount, emptyReplyAsked, opts, stepIdx, maxSteps)) {
+            emptyReplyAsked++;
+            void weaveAudit(ctx, { action: 'agent.empty_reply.retry', outcome: 'failure', resource: config.name, details: { attempt: emptyReplyAsked, toolCalls: toolCallCount } });
+            messages.push({ role: 'user', content: opts.emptyReplyPrompt ?? DEFAULT_EMPTY_REPLY_PROMPT });
+            continue;
+          }
           // Phase 5: consult runtime guardrails.checkOutput before surfacing
           // the response. A deny is fail-closed + audited; a redactedText
           // replacement is used as-is. Missing slot = allow-all (graceful).
@@ -1263,6 +1295,7 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
       let streamGuardrailDenied = false;
       // P2-2 — structured output for the stream path
       let streamStructuredOutputRetryCount = 0;
+      let streamEmptyReplyAsked = 0;
       let streamStructuredOutputParsed: unknown;
       // P2-1 — parallel tool execution (default true)
       const streamParallel = opts.parallelToolCalls !== false;
@@ -1402,6 +1435,13 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
             continue;
           }
 
+          if (!isExpired(ctx) && shouldAskForEmptyReply(accText, toolCallCount, streamEmptyReplyAsked, opts, stepIdx, maxSteps)) {
+            streamEmptyReplyAsked++;
+            void weaveAudit(ctx, { action: 'agent.empty_reply.retry', outcome: 'failure', resource: config.name, details: { attempt: streamEmptyReplyAsked, toolCalls: toolCallCount } });
+            messages.push({ role: 'user', content: opts.emptyReplyPrompt ?? DEFAULT_EMPTY_REPLY_PROMPT });
+            continue;
+          }
+
           // P2-2: Validate structured output before handing off to post-processor.
           if (opts.outputSchema && !isExpired(ctx)) {
             const soResult = validateStructuredOutput(accText, opts.outputSchema);
@@ -1511,6 +1551,13 @@ export function weaveAgent(opts: ToolCallingAgentOptions): Agent {
             yield { type: 'done', result: buildResult(steps, totalPromptTokens, totalCompletionTokens, toolCallCount, startTime, 'needs_approval', { endTurn: streamEndTurn.first }, messages) };
             return;
           }
+          continue;
+        }
+
+        if (!isExpired(ctx) && shouldAskForEmptyReply(response.content ?? '', toolCallCount, streamEmptyReplyAsked, opts, stepIdx, maxSteps)) {
+          streamEmptyReplyAsked++;
+          void weaveAudit(ctx, { action: 'agent.empty_reply.retry', outcome: 'failure', resource: config.name, details: { attempt: streamEmptyReplyAsked, toolCalls: toolCallCount } });
+          messages.push({ role: 'user', content: opts.emptyReplyPrompt ?? DEFAULT_EMPTY_REPLY_PROMPT });
           continue;
         }
 

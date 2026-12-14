@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-export { weaveAgent, resumeFromCheckpoint, type ToolCallingAgentOptions } from './agent.js';
+export { weaveAgent, resumeFromCheckpoint, DEFAULT_EMPTY_REPLY_PROMPT, type ToolCallingAgentOptions } from './agent.js';
 // P5-1: Checkpoint / resume
 export {
   InMemoryCheckpointStore,
