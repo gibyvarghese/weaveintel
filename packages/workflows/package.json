@@ -31,7 +31,7 @@
     "@weaveintel/observability": "^0.2.2",
     "better-sqlite3": "^11.10.0",
     "drizzle-orm": "^0.45.2",
-    "mongodb": "^6.16.0",
+    "mongodb": "^7.9.0",
     "pg": "^8.13.1",
     "redis": "^4.7.0"
   },
